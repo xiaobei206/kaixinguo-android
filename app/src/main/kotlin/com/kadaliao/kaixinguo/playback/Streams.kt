@@ -8,6 +8,8 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.kadaliao.kaixinguo.cenc.Layout
+import com.kadaliao.kaixinguo.model.PlaybackLabConfig
+import com.kadaliao.kaixinguo.model.PlaybackLabStats
 import com.kadaliao.kaixinguo.model.Streams
 import com.kadaliao.kaixinguo.model.debugLog
 import java.io.ByteArrayOutputStream
@@ -129,7 +131,7 @@ class StreamSource(
                 if (n <= 0) continue
                 val retained = mediaCache.storeMemory(cacheKey, total, buffer, 0, n, priority)
                 total += n
-                if (retained < n && !mediaCache.diskWritesActive()) break
+                if (retained < n && !mediaCache.canUseDiskCache()) break
             }
             mediaCache.recordPrefetchedBytes(total)
             return total
@@ -208,7 +210,11 @@ class StreamSource(
                 if (n == C.RESULT_END_OF_INPUT) break
                 out.write(buf, 0, n)
             }
-            return out.toByteArray() to total
+            val bytes = out.toByteArray()
+            // Header and CENC index ranges are part of resource prewarming too. Keep their
+            // original bytes in RAM so the active player can reuse them instead of fetching again.
+            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = 2)
+            return bytes to total
         } finally {
             ds.close()
         }

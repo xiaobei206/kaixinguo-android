@@ -95,6 +95,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun configure(next: PlaybackLabConfig) {
         config = next.normalized()
+        diskError = ""
         if (config.diskMode == DiskCacheMode.OFF) diskWriteUntilElapsedMs = 0L
     }
 
@@ -113,6 +114,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                     val cache = diskCacheDelegate.value
                     CacheDataSource.Factory()
                         .setCache(cache)
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                         .setUpstreamDataSourceFactory(measuredUpstream)
                         .setCacheWriteDataSinkFactory(
                             CacheDataSink.Factory()
@@ -120,8 +122,13 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                                 .setFragmentSize(DISK_FRAGMENT_BYTES),
                         )
                         .setEventListener(object : CacheDataSource.EventListener {
-                            override fun onCacheIgnored(reason: Int) = Unit
+                            override fun onCacheIgnored(reason: Int) {
+                                if (reason == CacheDataSource.CACHE_IGNORED_REASON_ERROR) {
+                                    diskError = "内部存储缓存发生错误，已停止使用缓存并回退网络"
+                                }
+                            }
                             override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
+                                diskError = ""
                                 if (cachedBytesRead > 0) diskHitBytes.addAndGet(cachedBytesRead)
                             }
                         })
@@ -153,6 +160,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         }
     }
 
+    /** True only when a usable cache instance exists; prevents reading extra data just to fail RAM admission. */
+    fun canUseDiskCache(): Boolean =
+        diskWritesActive() && diskCacheDelegate.isInitialized() && diskError.isBlank()
+
     fun noteNetworkTrouble() {
         if (config.diskMode == DiskCacheMode.ON_DEMAND && config.diskLimitMiB > 0) {
             diskWriteUntilElapsedMs = SystemClock.elapsedRealtime() + ON_DEMAND_WINDOW_MS
@@ -160,7 +171,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     private fun shouldUseDisk(mode: DiskCacheMode): Boolean =
-        config.diskLimitMiB > 0 && when (mode) {
+        diskError.isBlank() && config.diskLimitMiB > 0 && when (mode) {
             DiskCacheMode.OFF -> false
             DiskCacheMode.ACTIVE -> true
             DiskCacheMode.ON_DEMAND -> diskWritesActive()
@@ -313,6 +324,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val initialized = diskCacheDelegate.isInitialized()
         val diskUsed = if (initialized) runCatching { diskCacheDelegate.value.cacheSpace }.getOrDefault(0L) else 0L
         val status = when {
+            diskError.isNotBlank() -> "缓存异常：已旁路闪存，继续网络读取"
             config.diskLimitMiB <= 0 -> "磁盘容量为 0，闪存缓存停用"
             config.diskMode == DiskCacheMode.OFF -> "已关闭：不读写视频闪存缓存"
             config.diskMode == DiskCacheMode.ACTIVE -> "主动缓存：播放数据可读写内部存储"
