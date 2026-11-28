@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -82,6 +83,13 @@ fun interface Streams {
 
     /** Warms the stream's size and encryption layout before the viewer switches to it. */
     fun prepare(uri: String) {}
+
+    fun configure(config: PlaybackLabConfig) {}
+    fun shouldPrefetchMediaBody(): Boolean = false
+    fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
+    fun releaseMemory(uri: String) {}
+    fun noteNetworkTrouble() {}
+    fun stats(): PlaybackLabStats = PlaybackLabStats()
 }
 
 sealed interface PlayerState {
@@ -205,6 +213,7 @@ class Player internal constructor(
     private var episodeID = "" // the episode the video plays
     private val futures = HashMap<String, Future>()
     private var prefetchJob: Job? = null
+    private var activeStreamUri: String? = null
     var prewarmStatus by mutableStateOf("待命")
         private set
     var prewarmEpisodes by mutableStateOf(emptyList<Int>())
@@ -358,6 +367,8 @@ class Player internal constructor(
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
         val warmed = prefetchedStreams.remove(ep.id)?.takeIf { it.result === r && it.quality == preferredQuality }
         val uri = warmed?.uri ?: streams.register(sources, key)
+        activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
+        activeStreamUri = uri
         debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
@@ -773,7 +784,24 @@ class Player internal constructor(
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
                         val uri = streams.register(sources, key)
-                        withContext(Dispatchers.IO) { streams.prepare(uri) }
+                        runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
+
+                        if (config.mediaPrefetchEnabled && streams.shouldPrefetchMediaBody() &&
+                            prewarmStillValid(sp, currentNumber, currentGen)
+                        ) {
+                            prewarmStatus = "正在预取第 $nextNumber 集媒体正文"
+                            val limitBytes = config.prefetchLimitMiB.toLong() * (1024L * 1024L)
+                            try {
+                                val readBytes = runInterruptible(Dispatchers.IO) {
+                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceAtLeast(1))
+                                }
+                                if (readBytes > 0) debugLog { "prefetch: media body episode=${next.id} read=${readBytes}B" }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                debugLog { "prefetch: media body failed episode=${next.id}: ${e.javaClass.simpleName}" }
+                            }
+                        }
 
                         if (prewarmStillValid(sp, currentNumber, currentGen) && !expired(result.playback)) {
                             prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
@@ -793,7 +821,12 @@ class Player internal constructor(
                 }
 
                 if (gen == currentGen && seriesID == sp.id && number == currentNumber) {
-                    prewarmStatus = if (prepared.isEmpty()) "没有可预热的后续集" else "已准备 ${prepared.size} 集播放资源"
+                    prewarmStatus = when {
+                        prepared.isEmpty() -> "没有可预热的后续集"
+                        config.diskMode == DiskCacheMode.ON_DEMAND && !streams.shouldPrefetchMediaBody() ->
+                            "已准备 ${prepared.size} 集资源；不主动下载正文，闪存只在网络异常后按需缓存"
+                        else -> "已准备 ${prepared.size} 集播放资源"
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

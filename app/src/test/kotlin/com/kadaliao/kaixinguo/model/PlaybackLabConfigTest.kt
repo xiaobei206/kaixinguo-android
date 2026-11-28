@@ -15,6 +15,11 @@ class PlaybackLabConfigTest {
         assertEquals(2, PlaybackLabConfig.forPreset(PlaybackLabPreset.OPTIMIZED).resourceDepth)
         assertEquals(3, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).delaySeconds)
         assertEquals(2, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).resourceDepth)
+        assertEquals(128, PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).ramLimitMiB)
+        assertEquals(DiskCacheMode.ON_DEMAND, PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).diskMode)
+        assertEquals(DiskCacheMode.ACTIVE, PlaybackLabConfig.forPreset(PlaybackLabPreset.OPTIMIZED).diskMode)
+        assertEquals(DiskCacheMode.OFF, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).diskMode)
+        assertEquals(2048, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).ramLimitMiB)
     }
 
     @Test
@@ -23,10 +28,16 @@ class PlaybackLabConfigTest {
             profileId = PlaybackLabPreset.CUSTOM.id,
             delaySeconds = 900,
             resourceDepth = -4,
+            ramLimitMiB = 99999,
+            diskLimitMiB = -50,
+            prefetchLimitMiB = 9999,
         ).normalized()
 
         assertEquals(60, config.delaySeconds)
         assertEquals(1, config.resourceDepth)
+        assertEquals(4096, config.ramLimitMiB)
+        assertEquals(0, config.diskLimitMiB)
+        assertEquals(1024, config.prefetchLimitMiB)
     }
 
     @Test
@@ -36,6 +47,11 @@ class PlaybackLabConfigTest {
             prewarmEnabled = false,
             delaySeconds = 17,
             resourceDepth = 4,
+            ramLimitMiB = 1024,
+            diskModeId = DiskCacheMode.ACTIVE.id,
+            diskLimitMiB = 1536,
+            mediaPrefetchEnabled = true,
+            prefetchLimitMiB = 256,
         )
         val actual = PlaybackLabConfig.fromJson(JSONObject(expected.toJson().toString()))
 
@@ -52,5 +68,6 @@ class PlaybackLabConfigTest {
         assertEquals(PlaybackLabPreset.CUSTOM, config.profile)
         assertEquals(5, config.resourceDepth)
         assertTrue(config.prewarmEnabled)
+        assertEquals(DiskCacheMode.ON_DEMAND, config.diskMode)
     }
 }

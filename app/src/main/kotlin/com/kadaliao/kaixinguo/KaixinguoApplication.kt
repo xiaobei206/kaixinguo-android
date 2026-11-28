@@ -11,6 +11,7 @@ import com.kadaliao.kaixinguo.model.SdkCatalog
 import com.kadaliao.kaixinguo.model.SdkDiagnostics
 import com.kadaliao.kaixinguo.model.debugLogger
 import com.kadaliao.kaixinguo.playback.ExoVideo
+import com.kadaliao.kaixinguo.playback.PlaybackMediaCache
 import com.kadaliao.kaixinguo.playback.StreamRegistry
 import com.kadaliao.kaixinguo.ui.Router
 import dev.openhongguo.ClientOptions
@@ -41,11 +42,13 @@ class KaixinguoApplication : Application() {
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         SdkDiagnostics.initialize(this)
         if (debug) debugLogger = { Log.d("kxg", it) }
-        val http = DefaultHttpDataSource.Factory()
+        val upstream = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
-        val streams = StreamRegistry(http)
+        val mediaCache = PlaybackMediaCache(this)
+        val http = mediaCache.wrap(upstream)
+        val streams = StreamRegistry(http, mediaCache)
         video = ExoVideo(this, streams, http)
         covers = CoverStore(File(cacheDir, "covers"))
         try {

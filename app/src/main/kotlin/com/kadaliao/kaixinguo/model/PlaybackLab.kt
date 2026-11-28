@@ -6,41 +6,80 @@ import androidx.compose.runtime.setValue
 import org.json.JSONObject
 import java.io.File
 
-/** The one-tap profiles intentionally configure only controls that are wired to the player. */
+enum class DiskCacheMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+) {
+    OFF("off", "关闭", "不读写内部存储媒体缓存，只使用内存缓存和正常网络读取。"),
+    ON_DEMAND("on_demand", "按需介入", "网络读取反复失败时才临时启用闪存缓存；平时不扫描、不读取、不写入媒体缓存。"),
+    ACTIVE("active", "主动缓存", "播放数据会读写内部存储缓存，允许对后续集进行正文预取。");
+
+    companion object {
+        fun fromId(id: String): DiskCacheMode = entries.firstOrNull { it.id == id } ?: ON_DEMAND
+    }
+}
+
+/** One-tap profiles configure actual scheduler and media-byte cache behavior. */
 enum class PlaybackLabPreset(
     val id: String,
     val title: String,
     val summary: String,
     val delaySeconds: Int,
     val resourceDepth: Int,
+    val ramLimitMiB: Int,
+    val diskModeId: String,
+    val diskLimitMiB: Int,
+    val mediaPrefetchEnabled: Boolean,
+    val prefetchLimitMiB: Int,
 ) {
     DEFAULT(
         id = "default",
         title = "默认方案",
-        summary = "兼容优先。等待播放稳定后，只准备下一集的播放地址与文件结构。",
+        summary = "兼容优先。内存缓存有限；网络稳定时不读写视频闪存缓存，异常时才按需介入。",
         delaySeconds = 9,
         resourceDepth = 1,
+        ramLimitMiB = 128,
+        diskModeId = DiskCacheMode.ON_DEMAND.id,
+        diskLimitMiB = 1024,
+        mediaPrefetchEnabled = true,
+        prefetchLimitMiB = 128,
     ),
     OPTIMIZED(
         id = "optimized",
         title = "流畅优化",
-        summary = "更早准备后续资源，适合希望切集更从容的中高端手机。",
+        summary = "内存与内部存储协作，提前准备两集，适合希望切集更从容的手机。",
         delaySeconds = 5,
         resourceDepth = 2,
+        ramLimitMiB = 512,
+        diskModeId = DiskCacheMode.ACTIVE.id,
+        diskLimitMiB = 2048,
+        mediaPrefetchEnabled = true,
+        prefetchLimitMiB = 128,
     ),
     FLAGSHIP(
         id = "flagship",
         title = "旗舰性能",
-        summary = "更早开始，并提前准备后续两集的播放资源。",
+        summary = "内存优先，尽量整集预取后续两集；视频正文默认不写入闪存。",
         delaySeconds = 3,
         resourceDepth = 2,
+        ramLimitMiB = 2048,
+        diskModeId = DiskCacheMode.OFF.id,
+        diskLimitMiB = 0,
+        mediaPrefetchEnabled = true,
+        prefetchLimitMiB = 0,
     ),
     CUSTOM(
         id = "custom",
         title = "自定义",
-        summary = "手动设置的播放预热参数。",
+        summary = "手动设置的播放实验室参数。",
         delaySeconds = 9,
         resourceDepth = 1,
+        ramLimitMiB = 128,
+        diskModeId = DiskCacheMode.ON_DEMAND.id,
+        diskLimitMiB = 1024,
+        mediaPrefetchEnabled = true,
+        prefetchLimitMiB = 128,
     );
 
     companion object {
@@ -49,50 +88,93 @@ enum class PlaybackLabPreset(
     }
 }
 
-/**
- * Persistent playback-lab configuration. These settings currently control real resource
- * prewarming; media-body cache controls are intentionally not represented until implemented.
- */
 data class PlaybackLabConfig(
     val profileId: String = PlaybackLabPreset.DEFAULT.id,
     val prewarmEnabled: Boolean = true,
     val delaySeconds: Int = 9,
     val resourceDepth: Int = 1,
+    val ramLimitMiB: Int = 128,
+    val diskModeId: String = DiskCacheMode.ON_DEMAND.id,
+    val diskLimitMiB: Int = 1024,
+    val mediaPrefetchEnabled: Boolean = true,
+    /** 0 means: prefetch as much as the current effective RAM budget permits. */
+    val prefetchLimitMiB: Int = 128,
 ) {
     val profile: PlaybackLabPreset get() = PlaybackLabPreset.fromId(profileId)
+    val diskMode: DiskCacheMode get() = DiskCacheMode.fromId(diskModeId)
 
     fun normalized(): PlaybackLabConfig = copy(
         profileId = if (PlaybackLabPreset.entries.any { it.id == profileId }) profileId else PlaybackLabPreset.CUSTOM.id,
         delaySeconds = delaySeconds.coerceIn(0, 60),
         resourceDepth = resourceDepth.coerceIn(1, 5),
+        ramLimitMiB = ramLimitMiB.coerceIn(16, 4096),
+        diskModeId = DiskCacheMode.fromId(diskModeId).id,
+        diskLimitMiB = diskLimitMiB.coerceIn(0, 16 * 1024),
+        prefetchLimitMiB = prefetchLimitMiB.coerceIn(0, 1024),
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 1)
+        .put("schemaVersion", 2)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
         .put("resourceDepth", resourceDepth)
+        .put("ramLimitMiB", ramLimitMiB)
+        .put("diskModeId", diskModeId)
+        .put("diskLimitMiB", diskLimitMiB)
+        .put("mediaPrefetchEnabled", mediaPrefetchEnabled)
+        .put("prefetchLimitMiB", prefetchLimitMiB)
 
     companion object {
         fun forPreset(preset: PlaybackLabPreset): PlaybackLabConfig {
-            val actual = if (preset == PlaybackLabPreset.CUSTOM) PlaybackLabPreset.DEFAULT else preset
+            val p = if (preset == PlaybackLabPreset.CUSTOM) PlaybackLabPreset.DEFAULT else preset
             return PlaybackLabConfig(
-                profileId = actual.id,
+                profileId = p.id,
                 prewarmEnabled = true,
-                delaySeconds = actual.delaySeconds,
-                resourceDepth = actual.resourceDepth,
+                delaySeconds = p.delaySeconds,
+                resourceDepth = p.resourceDepth,
+                ramLimitMiB = p.ramLimitMiB,
+                diskModeId = p.diskModeId,
+                diskLimitMiB = p.diskLimitMiB,
+                mediaPrefetchEnabled = p.mediaPrefetchEnabled,
+                prefetchLimitMiB = p.prefetchLimitMiB,
             )
         }
 
-        fun fromJson(json: JSONObject): PlaybackLabConfig = PlaybackLabConfig(
-            profileId = json.optString("profileId", PlaybackLabPreset.DEFAULT.id),
-            prewarmEnabled = json.optBoolean("prewarmEnabled", true),
-            delaySeconds = json.optInt("delaySeconds", 9),
-            resourceDepth = json.optInt("resourceDepth", 1),
-        ).normalized()
+        fun fromJson(json: JSONObject): PlaybackLabConfig {
+            val id = json.optString("profileId", PlaybackLabPreset.DEFAULT.id)
+            val base = forPreset(PlaybackLabPreset.fromId(id))
+            return base.copy(
+                profileId = id,
+                prewarmEnabled = json.optBoolean("prewarmEnabled", base.prewarmEnabled),
+                delaySeconds = json.optInt("delaySeconds", base.delaySeconds),
+                resourceDepth = json.optInt("resourceDepth", base.resourceDepth),
+                ramLimitMiB = json.optInt("ramLimitMiB", base.ramLimitMiB),
+                diskModeId = json.optString("diskModeId", base.diskModeId),
+                diskLimitMiB = json.optInt("diskLimitMiB", base.diskLimitMiB),
+                mediaPrefetchEnabled = json.optBoolean("mediaPrefetchEnabled", base.mediaPrefetchEnabled),
+                prefetchLimitMiB = json.optInt("prefetchLimitMiB", base.prefetchLimitMiB),
+            ).normalized()
+        }
     }
 }
+
+/** Live counters sourced from the actual byte-cache implementation. */
+data class PlaybackLabStats(
+    val memoryTargetBytes: Long = 0,
+    val memoryEffectiveBudgetBytes: Long = 0,
+    val memoryAllocatedBytes: Long = 0,
+    val memoryCachedBytes: Long = 0,
+    val memoryHitBytes: Long = 0,
+    val diskCacheInitialized: Boolean = false,
+    val diskUsedBytes: Long = 0,
+    val diskLimitBytes: Long = 0,
+    val diskHitBytes: Long = 0,
+    val networkBytes: Long = 0,
+    val prefetchedBytes: Long = 0,
+    val diskStatus: String = "尚未启用",
+    val diskError: String = "",
+)
 
 /** Small JSON-backed store; writes are serialized away from the UI thread by JSONFile. */
 class PlaybackLabStore(dataDir: File) {

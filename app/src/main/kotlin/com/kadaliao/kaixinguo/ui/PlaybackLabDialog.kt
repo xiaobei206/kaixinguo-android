@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +42,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kadaliao.kaixinguo.model.AppModel
+import com.kadaliao.kaixinguo.model.DiskCacheMode
 import com.kadaliao.kaixinguo.model.PlaybackLabConfig
 import com.kadaliao.kaixinguo.model.PlaybackLabPreset
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private val LabGold = Color(0xFFE1BF72)
@@ -58,6 +61,13 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
     val active = model.playbackLab.config
     val dirty = draft != active
     val player = model.player
+    var stats by remember { mutableStateOf(model.playbackLabStats()) }
+    LaunchedEffect(model) {
+        while (true) {
+            stats = model.playbackLabStats()
+            delay(1_000)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -128,6 +138,11 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (selected) LabGold else LabText,
                                     )
+                                    Text(
+                                        "RAM ${preset.ramLimitMiB} MiB  ·  闪存：${DiskCacheMode.fromId(preset.diskModeId).title}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) LabGold else LabMuted,
+                                    )
                                 }
                                 if (selected) Text("已选", color = LabGold, style = MaterialTheme.typography.labelMedium)
                             }
@@ -194,6 +209,89 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     }
 
                     Divider(color = Color(0xFF39332A))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("内存缓存", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("内存目标上限", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text("${draft.ramLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("范围 64–4096 MiB。目标值不是启动时预留量；运行时额度根据应用堆空间和系统内存压力动态约束。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Slider(
+                            value = draft.ramLimitMiB.toFloat(),
+                            onValueChange = {
+                                val value = ((it / 64f).roundToInt() * 64).coerceIn(64, 4096)
+                                draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, ramLimitMiB = value)
+                            },
+                            valueRange = 64f..4096f,
+                            colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("内部存储缓存", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        Text("闪存策略", style = MaterialTheme.typography.titleMedium, color = LabText)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                            DiskCacheMode.entries.forEach { mode ->
+                                val selected = draft.diskModeId == mode.id
+                                Surface(
+                                    modifier = Modifier.weight(1f).clickable {
+                                        draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, diskModeId = mode.id)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) Color(0xFF292315) else LabPanel,
+                                    border = BorderStroke(1.dp, if (selected) LabGold else Color(0xFF363636)),
+                                ) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(mode.title, color = if (selected) LabGold else LabText, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                        Text(mode.summary, color = LabMuted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("内部存储上限", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text("${draft.diskLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("范围 0–16384 MiB，步进约 256 MiB。0 表示容量为零。新上限将在后续缓存活动中触发 LRU 回收。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Slider(
+                            value = draft.diskLimitMiB.toFloat(),
+                            onValueChange = {
+                                val value = ((it / 256f).roundToInt() * 256).coerceIn(0, 16 * 1024)
+                                draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, diskLimitMiB = value)
+                            },
+                            valueRange = 0f..(16 * 1024).toFloat(),
+                            colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)),
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("预热后续媒体正文", style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text("开启后按方案提前读取媒体字节；默认方案只在按需闪存缓存介入期间工作，旗舰方案只保留 RAM 数据。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        }
+                        Switch(
+                            checked = draft.mediaPrefetchEnabled,
+                            onCheckedChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, mediaPrefetchEnabled = it) },
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("每集正文预取上限", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text(if (draft.prefetchLimitMiB == 0) "按可用 RAM 尽量整集" else "${draft.prefetchLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("范围 0–1024 MiB。0 表示由当前有效内存预算决定预取量；缓存保留原始字节，播放时才按 CENC 文件偏移解密。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Slider(
+                            value = draft.prefetchLimitMiB.toFloat(),
+                            onValueChange = {
+                                val value = ((it / 16f).roundToInt() * 16).coerceIn(0, 1024)
+                                draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, prefetchLimitMiB = value)
+                            },
+                            valueRange = 0f..1024f,
+                            colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)),
+                        )
+                    }
+
                     Column(
                         modifier = Modifier.fillMaxWidth().background(LabPanel, RoundedCornerShape(18.dp)).padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -211,6 +309,21 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = LabMuted,
                         )
+                        Divider(color = Color(0xFF39332A))
+                        Text("RAM 缓存：${labBytes(stats.memoryCachedBytes)} 有效数据 / ${labBytes(stats.memoryAllocatedBytes)} 实际占用", style = MaterialTheme.typography.bodySmall, color = LabText)
+                        Text("RAM 预算：目标 ${labBytes(stats.memoryTargetBytes)} · 当前有效额度 ${labBytes(stats.memoryEffectiveBudgetBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text("RAM 命中：${labBytes(stats.memoryHitBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text(
+                            "内部存储：${if (stats.diskCacheInitialized) labBytes(stats.diskUsedBytes) else "尚未初始化"} / ${if (stats.diskLimitBytes == 0L) "0 MiB" else labBytes(stats.diskLimitBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LabText,
+                        )
+                        Text("闪存状态：${stats.diskStatus}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text("闪存命中：${labBytes(stats.diskHitBytes)} · 网络读取：${labBytes(stats.networkBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text("正文预取累计：${labBytes(stats.prefetchedBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        if (stats.diskError.isNotBlank()) {
+                            Text("闪存缓存异常，已回退网络直读：${stats.diskError}", style = MaterialTheme.typography.bodySmall, color = Color(0xFFE5A190))
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
@@ -248,5 +361,15 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+private fun labBytes(bytes: Long): String {
+    val value = bytes.coerceAtLeast(0L)
+    return when {
+        value >= 1024L * 1024L * 1024L -> "${value / (1024L * 1024L * 1024L)} GiB"
+        value >= 1024L * 1024L -> "${value / (1024L * 1024L)} MiB"
+        value >= 1024L -> "${value / 1024L} KiB"
+        else -> "${value} B"
     }
 }

@@ -32,7 +32,7 @@ class AppModel(
     val cacheDir: File,
     val scope: CoroutineScope,
     video: Video,
-    streams: Streams,
+    private val streams: Streams,
 ) {
     val history = History(dataDir)
     val favorites = Favorites(dataDir)
@@ -75,14 +75,19 @@ class AppModel(
     /** Applies a complete one-tap playback-lab profile and reschedules active prewarming. */
     fun applyPlaybackLabPreset(preset: PlaybackLabPreset) {
         playbackLab.applyPreset(preset)
+        streams.configure(playbackLab.config)
         player.refreshPrewarmSettings()
     }
 
     /** Saves a Geek-edited configuration and immediately makes its scheduling values effective. */
     fun updatePlaybackLabConfig(config: PlaybackLabConfig) {
-        playbackLab.update(config.copy(profileId = PlaybackLabPreset.CUSTOM.id).normalized())
+        val safe = config.copy(profileId = PlaybackLabPreset.CUSTOM.id).normalized()
+        playbackLab.update(safe)
+        streams.configure(safe)
         player.refreshPrewarmSettings()
     }
+
+    fun playbackLabStats(): PlaybackLabStats = streams.stats()
 
     private val sessions = sessionFile(dataDir)
 
@@ -93,6 +98,7 @@ class AppModel(
     private var lastPlayer by mutableStateOf(lastSession.player)
 
     init {
+        streams.configure(playbackLab.config)
         // Last launch's recommendations show at once; fresh ones join them.
         val cached = loadHomeCache()
         if (cached.isNotEmpty()) {
