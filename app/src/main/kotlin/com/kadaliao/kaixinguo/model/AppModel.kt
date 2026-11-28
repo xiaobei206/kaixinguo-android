@@ -36,6 +36,7 @@ class AppModel(
 ) {
     val history = History(dataDir)
     val favorites = Favorites(dataDir)
+    val playbackLab = PlaybackLabStore(dataDir)
 
     /** The cover's JPEG, when the app has it, for what the lock screen shows. */
     var artwork: (String) -> ByteArray? = { null }
@@ -70,6 +71,18 @@ class AppModel(
     private val series = HashMap<String, SeriesPage>()
 
     val player = Player(this, video, streams)
+
+    /** Applies a complete one-tap playback-lab profile and reschedules active prewarming. */
+    fun applyPlaybackLabPreset(preset: PlaybackLabPreset) {
+        playbackLab.applyPreset(preset)
+        player.refreshPrewarmSettings()
+    }
+
+    /** Saves a Geek-edited configuration and immediately makes its scheduling values effective. */
+    fun updatePlaybackLabConfig(config: PlaybackLabConfig) {
+        playbackLab.update(config.copy(profileId = PlaybackLabPreset.CUSTOM.id).normalized())
+        player.refreshPrewarmSettings()
+    }
 
     private val sessions = sessionFile(dataDir)
 

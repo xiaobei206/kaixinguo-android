@@ -205,6 +205,10 @@ class Player internal constructor(
     private var episodeID = "" // the episode the video plays
     private val futures = HashMap<String, Future>()
     private var prefetchJob: Job? = null
+    var prewarmStatus by mutableStateOf("待命")
+        private set
+    var prewarmEpisodes by mutableStateOf(emptyList<Int>())
+        private set
     private data class PrefetchedStream(val result: PlaybackResult, val quality: Int?, val uri: String)
     private val prefetchedStreams = HashMap<String, PrefetchedStream>()
     private var sleepJob: Job? = null
@@ -389,6 +393,23 @@ class Player internal constructor(
     val hasNext: Boolean get() = page?.let { app.following(it, number) } != null
 
     val hasPrevious: Boolean get() = page?.episode(number - 1) != null
+
+    /** Cancels stale work and applies the current playback-lab scheduling settings. */
+    fun refreshPrewarmSettings() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prewarmEpisodes = emptyList()
+        if (!app.playbackLab.config.prewarmEnabled) {
+            prewarmStatus = "自动预热已关闭"
+            return
+        }
+        val sp = page
+        if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
+            prefetch(sp)
+        } else {
+            prewarmStatus = "设置已保存，等待播放稳定"
+        }
+    }
 
     // MARK: - Pausing and speed
 
@@ -627,12 +648,28 @@ class Player internal constructor(
         if (episodeID.isEmpty()) return
         val sp = page ?: return
         when (status) {
-            TimeControl.PLAYING -> if (state != PlayerState.Playing) {
-                state = PlayerState.Playing
-                prefetch(sp)
+            TimeControl.PLAYING -> {
+                val resumedPendingPrewarm = prewarmStatus == "播放已暂停，等待恢复"
+                val transitionedToPlaying = state != PlayerState.Playing
+                if (transitionedToPlaying) state = PlayerState.Playing
+                if (transitionedToPlaying || resumedPendingPrewarm) prefetch(sp)
             }
-            TimeControl.WAITING -> if (state == PlayerState.Playing) state = PlayerState.Buffering
-            TimeControl.PAUSED -> progress()
+            TimeControl.WAITING -> if (state == PlayerState.Playing) {
+                state = PlayerState.Buffering
+                if (prefetchJob?.isActive == true) {
+                    prefetchJob?.cancel()
+                    prefetchJob = null
+                    prewarmStatus = "当前播放缓冲，预热暂缓"
+                }
+            }
+            TimeControl.PAUSED -> {
+                progress()
+                if (prefetchJob?.isActive == true) {
+                    prefetchJob?.cancel()
+                    prefetchJob = null
+                    prewarmStatus = "播放已暂停，等待恢复"
+                }
+            }
         }
     }
 
@@ -674,69 +711,103 @@ class Player internal constructor(
     }
 
     /**
-     * Waits until playback has remained active for nine seconds, then resolves
-     * the next episode and warms its stream header/CENC layout off the main
-     * thread. The registered URI is reused on a real switch when the quality
-     * and playback result still match; no media bytes are buffered in memory.
+     * Resolves and warms the configured number of upcoming episodes after stable playback.
+     * This is resource/header preparation, not a download of the video body.
      */
     private fun prefetch(sp: SeriesPage) {
         prefetchJob?.cancel()
+        prefetchJob = null
+        prewarmEpisodes = emptyList()
+        val config = app.playbackLab.config
+        if (!config.prewarmEnabled) {
+            prewarmStatus = "自动预热已关闭"
+            return
+        }
+
         val currentNumber = number
         val currentGen = gen
+        prewarmStatus = if (config.delaySeconds == 0) "准备开始预热" else "等待播放稳定"
         prefetchJob = app.scope.launch {
-            delay(9_000)
-            if (gen != currentGen || seriesID != sp.id || number != currentNumber ||
-                state != PlayerState.Playing || paused || !isPresented
-            ) return@launch
-
-            val next = sp.episode(currentNumber + 1)
-            if (next == null || !next.playable) {
-                sp.nextSeason()?.let { app.seriesPage(it.seriesId) }
-                return@launch
-            }
-
-            val f = resolve(next)
-            val result = try {
-                f.result.await().getOrThrow()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debugLog { "prefetch: resolve failed episode=${next.id}: ${e.javaClass.simpleName}" }
-                return@launch
-            }
-            if (gen != currentGen || seriesID != sp.id || number != currentNumber ||
-                state != PlayerState.Playing || paused || !isPresented || expired(result.playback)
-            ) return@launch
-
             try {
-                val playback = result.playback
-                val stream = pickStream(playback.streams, preferredQuality)
-                    ?: throw AppError("下一集没有可预读的视频")
-                if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) return@launch
-                var key: ByteArray? = null
-                if (playback.protected || stream.protected) {
-                    val contentKey = result.contentKey ?: throw (result.contentKeyError ?: AppError("无法解密下一集"))
-                    key = hexBytes(contentKey.key)
-                    if (key.size != 16) throw AppError("下一集解密密钥无效")
+                delay(config.delaySeconds * 1_000L)
+                if (!prewarmStillValid(sp, currentNumber, currentGen)) {
+                    if (gen == currentGen && seriesID == sp.id && number == currentNumber) {
+                        prewarmStatus = if (paused) "播放已暂停，等待恢复" else "播放状态变化，预热暂缓"
+                    }
+                    return@launch
                 }
-                val sources = mutableListOf(stream.url.trim())
-                if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
-                val uri = streams.register(sources, key)
-                withContext(Dispatchers.IO) { streams.prepare(uri) }
-                if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
-                    state == PlayerState.Playing && !paused && isPresented && !expired(result.playback)
-                ) {
-                    prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
-                    while (prefetchedStreams.size > 2) prefetchedStreams.remove(prefetchedStreams.keys.first())
-                    debugLog { "prefetch: warmed next episode=${next.id} quality=${stream.definition} encrypted=${key != null}" }
+
+                val prepared = mutableListOf<Int>()
+                for (offset in 1..config.resourceDepth) {
+                    if (!prewarmStillValid(sp, currentNumber, currentGen)) break
+                    val nextNumber = currentNumber + offset
+                    val next = sp.episode(nextNumber)
+                    if (next == null) {
+                        if (offset == 1) sp.nextSeason()?.let { app.seriesPage(it.seriesId) }
+                        break
+                    }
+                    if (!next.playable) continue
+
+                    prewarmStatus = "正在准备第 $nextNumber 集的播放资源"
+                    val result = try {
+                        resolve(next).result.await().getOrThrow()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        debugLog { "prefetch: resolve failed episode=${next.id}: ${e.javaClass.simpleName}" }
+                        continue
+                    }
+                    if (!prewarmStillValid(sp, currentNumber, currentGen) || expired(result.playback)) break
+
+                    try {
+                        val playback = result.playback
+                        val stream = pickStream(playback.streams, preferredQuality)
+                            ?: throw AppError("下一集没有可预读的视频")
+                        if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) continue
+                        var key: ByteArray? = null
+                        if (playback.protected || stream.protected) {
+                            val contentKey = result.contentKey ?: throw (result.contentKeyError ?: AppError("无法解密下一集"))
+                            key = hexBytes(contentKey.key)
+                            if (key.size != 16) throw AppError("下一集解密密钥无效")
+                        }
+                        val sources = mutableListOf(stream.url.trim())
+                        if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
+                        val uri = streams.register(sources, key)
+                        withContext(Dispatchers.IO) { streams.prepare(uri) }
+
+                        if (prewarmStillValid(sp, currentNumber, currentGen) && !expired(result.playback)) {
+                            prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
+                            while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
+                                prefetchedStreams.remove(prefetchedStreams.keys.first())
+                            }
+                            prepared += nextNumber
+                            prewarmEpisodes = prepared.toList()
+                            prewarmStatus = "已准备 ${prepared.size} 集播放资源"
+                            debugLog { "prefetch: warmed episode=${next.id} quality=${stream.definition} encrypted=${key != null}" }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        debugLog { "prefetch: stream warmup failed episode=${next.id}: ${e.javaClass.simpleName}" }
+                    }
+                }
+
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber) {
+                    prewarmStatus = if (prepared.isEmpty()) "没有可预热的后续集" else "已准备 ${prepared.size} 集播放资源"
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                debugLog { "prefetch: stream warmup failed episode=${next.id}: ${e.javaClass.simpleName}" }
+                debugLog { "prefetch: unexpected failure: ${e.javaClass.simpleName}" }
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber) prewarmStatus = "预热失败，可稍后重试"
             }
         }
     }
+
+    private fun prewarmStillValid(sp: SeriesPage, currentNumber: Int, currentGen: Int): Boolean =
+        gen == currentGen && seriesID == sp.id && number == currentNumber &&
+            state == PlayerState.Playing && !paused && isPresented &&
+            app.playbackLab.config.prewarmEnabled
 
     private fun progress() {
         if (episodeID.isEmpty() || !video.hasItem) return

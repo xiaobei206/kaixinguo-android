@@ -245,6 +245,7 @@ fun MineScreen() {
     var receivingDiagnostics by remember { mutableStateOf(activity?.isDiagnosticReceiverEnabled() == true) }
     var inboxOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
+    var playbackLabOpen by remember { mutableStateOf(false) }
     var inbox by remember { mutableStateOf(emptyList<PhoneDiagnosticReport>()) }
     var lastTvHandoff by remember { mutableStateOf(TvHandoffResultRecord.load(context)) }
 
@@ -263,6 +264,13 @@ fun MineScreen() {
                     Icon(Icons.Filled.MoreVert, contentDescription = "更多")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("播放实验室") },
+                        onClick = {
+                            menuExpanded = false
+                            playbackLabOpen = true
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("立即更新") },
                         onClick = {
@@ -362,6 +370,10 @@ fun MineScreen() {
                 items(saved, key = { it.id }) { CardView(it) }
             }
         }
+    }
+
+    if (playbackLabOpen) {
+        PlaybackLabDialog(model, onDismiss = { playbackLabOpen = false })
     }
 
     if (aboutOpen) {
