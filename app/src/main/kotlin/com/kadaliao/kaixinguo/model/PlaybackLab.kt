@@ -42,7 +42,7 @@ enum class PlaybackLabPreset(
         ramLimitMiB = 128,
         diskModeId = DiskCacheMode.ON_DEMAND.id,
         diskLimitMiB = 1024,
-        mediaPrefetchEnabled = true,
+        mediaPrefetchEnabled = false,
         prefetchLimitMiB = 128,
     ),
     OPTIMIZED(
@@ -78,7 +78,7 @@ enum class PlaybackLabPreset(
         ramLimitMiB = 128,
         diskModeId = DiskCacheMode.ON_DEMAND.id,
         diskLimitMiB = 1024,
-        mediaPrefetchEnabled = true,
+        mediaPrefetchEnabled = false,
         prefetchLimitMiB = 128,
     );
 
@@ -96,7 +96,7 @@ data class PlaybackLabConfig(
     val ramLimitMiB: Int = 128,
     val diskModeId: String = DiskCacheMode.ON_DEMAND.id,
     val diskLimitMiB: Int = 1024,
-    val mediaPrefetchEnabled: Boolean = true,
+    val mediaPrefetchEnabled: Boolean = false,
     /** 0 means: prefetch as much as the current effective RAM budget permits. */
     val prefetchLimitMiB: Int = 128,
 ) {
@@ -114,7 +114,7 @@ data class PlaybackLabConfig(
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 2)
+        .put("schemaVersion", 3)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
@@ -142,17 +142,26 @@ data class PlaybackLabConfig(
         }
 
         fun fromJson(json: JSONObject): PlaybackLabConfig {
+            val schemaVersion = json.optInt("schemaVersion", 1)
             val id = json.optString("profileId", PlaybackLabPreset.DEFAULT.id)
             val base = forPreset(PlaybackLabPreset.fromId(id))
+            val diskModeId = json.optString("diskModeId", base.diskModeId)
+            val savedMediaPrefetch = json.optBoolean("mediaPrefetchEnabled", base.mediaPrefetchEnabled)
+            // In schema v2, the default/on-demand profile stored the toggle as true even
+            // though body prefetch was disabled by policy. Migrate that old implicit value
+            // to OFF so upgrading does not unexpectedly start prefetching video bodies.
+            val mediaPrefetchEnabled = if (
+                schemaVersion < 3 && DiskCacheMode.fromId(diskModeId) == DiskCacheMode.ON_DEMAND
+            ) false else savedMediaPrefetch
             return base.copy(
                 profileId = id,
                 prewarmEnabled = json.optBoolean("prewarmEnabled", base.prewarmEnabled),
                 delaySeconds = json.optInt("delaySeconds", base.delaySeconds),
                 resourceDepth = json.optInt("resourceDepth", base.resourceDepth),
                 ramLimitMiB = json.optInt("ramLimitMiB", base.ramLimitMiB),
-                diskModeId = json.optString("diskModeId", base.diskModeId),
+                diskModeId = diskModeId,
                 diskLimitMiB = json.optInt("diskLimitMiB", base.diskLimitMiB),
-                mediaPrefetchEnabled = json.optBoolean("mediaPrefetchEnabled", base.mediaPrefetchEnabled),
+                mediaPrefetchEnabled = mediaPrefetchEnabled,
                 prefetchLimitMiB = json.optInt("prefetchLimitMiB", base.prefetchLimitMiB),
             ).normalized()
         }

@@ -16,6 +16,7 @@ class PlaybackLabConfigTest {
         assertEquals(3, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).delaySeconds)
         assertEquals(2, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).resourceDepth)
         assertEquals(128, PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).ramLimitMiB)
+        assertFalse(PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).mediaPrefetchEnabled)
         assertEquals(DiskCacheMode.ON_DEMAND, PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).diskMode)
         assertEquals(DiskCacheMode.ACTIVE, PlaybackLabConfig.forPreset(PlaybackLabPreset.OPTIMIZED).diskMode)
         assertEquals(DiskCacheMode.OFF, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).diskMode)
@@ -60,6 +61,27 @@ class PlaybackLabConfigTest {
     }
 
     @Test
+    fun previousOnDemandConfigsDoNotSuddenlyStartBodyPrefetching() {
+        val legacyDefault = PlaybackLabConfig.fromJson(
+            JSONObject()
+                .put("schemaVersion", 2)
+                .put("profileId", PlaybackLabPreset.DEFAULT.id)
+                .put("diskModeId", DiskCacheMode.ON_DEMAND.id)
+                .put("mediaPrefetchEnabled", true),
+        )
+        assertFalse(legacyDefault.mediaPrefetchEnabled)
+
+        val legacyOptimized = PlaybackLabConfig.fromJson(
+            JSONObject()
+                .put("schemaVersion", 2)
+                .put("profileId", PlaybackLabPreset.OPTIMIZED.id)
+                .put("diskModeId", DiskCacheMode.ACTIVE.id)
+                .put("mediaPrefetchEnabled", true),
+        )
+        assertTrue(legacyOptimized.mediaPrefetchEnabled)
+    }
+
+    @Test
     fun unknownProfileFallsBackAndDepthCannotExceedFive() {
         val config = PlaybackLabConfig.fromJson(
             JSONObject().put("profileId", "not-a-profile").put("resourceDepth", 99),
@@ -69,5 +91,6 @@ class PlaybackLabConfigTest {
         assertEquals(5, config.resourceDepth)
         assertTrue(config.prewarmEnabled)
         assertEquals(DiskCacheMode.ON_DEMAND, config.diskMode)
+        assertFalse(config.mediaPrefetchEnabled)
     }
 }

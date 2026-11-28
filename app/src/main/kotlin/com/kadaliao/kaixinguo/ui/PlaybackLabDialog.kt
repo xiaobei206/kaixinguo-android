@@ -267,7 +267,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text("预热后续媒体正文", style = MaterialTheme.typography.titleMedium, color = LabText)
-                            Text("开启后按方案提前读取媒体字节；默认方案只在按需闪存缓存介入期间工作，旗舰方案只保留 RAM 数据。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                            Text("开启后会主动预取后续媒体正文。默认方案只放入 RAM，闪存仍仅在网络异常后按需介入；流畅优化使用 RAM＋闪存，旗舰方案只使用 RAM。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         }
                         Switch(
                             checked = draft.mediaPrefetchEnabled,

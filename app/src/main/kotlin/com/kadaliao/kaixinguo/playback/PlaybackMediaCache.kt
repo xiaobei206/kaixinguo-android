@@ -128,7 +128,6 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                                 }
                             }
                             override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
-                                diskError = ""
                                 if (cachedBytesRead > 0) diskHitBytes.addAndGet(cachedBytesRead)
                             }
                         })
@@ -141,15 +140,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         }
     }
 
-    fun shouldPrefetchMediaBody(): Boolean {
-        if (!config.mediaPrefetchEnabled) return false
-        return when (config.diskMode) {
-            DiskCacheMode.OFF, DiskCacheMode.ACTIVE -> true
-            // The default plan may cache playback bytes after a network failure, but never
-            // launches an additional body download just because the fallback window opened.
-            DiskCacheMode.ON_DEMAND -> false
-        }
-    }
+    fun shouldPrefetchMediaBody(): Boolean = config.mediaPrefetchEnabled
 
     fun diskWritesActive(): Boolean {
         if (config.diskLimitMiB <= 0) return false

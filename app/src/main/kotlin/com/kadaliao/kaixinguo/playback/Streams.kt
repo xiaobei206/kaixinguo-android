@@ -157,7 +157,11 @@ class StreamSource(
                 if (n == C.RESULT_END_OF_INPUT) break
                 if (n > 0) out.write(buf, 0, n)
             }
-            return out.toByteArray() to total
+            val bytes = out.toByteArray()
+            // Header and CENC index ranges are part of resource prewarming. Keep the original
+            // bytes in RAM so playback can reuse them at the same file offsets.
+            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = 2)
+            return bytes to total
         } catch (e: IOException) {
             if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
             throw e
