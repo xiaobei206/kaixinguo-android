@@ -167,60 +167,6 @@ class StreamSource(
     }
 }
 
-/** The file's size and layout, learning them the first time; it blocks, on the player's loading thread. */
-    @Synchronized
-    fun prepare(): File {
-        file?.let { return it }
-        failure?.let { throw it }
-        var last = IOException("没有视频地址")
-        for ((i, source) in sources.withIndex()) {
-            try {
-                val (head, total) = read(source, 0, 64L shl 10)
-                val layout = key?.let { k ->
-                    Layout.open(total, k) { off, n ->
-                        if (off + n <= head.size) head.copyOfRange(off.toInt(), (off + n).toInt()) else read(source, off, n).first
-                    }
-                }
-                good = i
-                return File(total, layout).also { file = it }
-            } catch (e: InterruptedIOException) {
-                throw e // the player gave up on this read: another may try again
-            } catch (e: IOException) {
-                debugLog { "stream: ${Uri.parse(source).host}: $e" }
-                last = e
-            } catch (e: RuntimeException) {
-                debugLog { "stream: ${Uri.parse(source).host}: $e" }
-                last = IOException(e)
-            }
-        }
-        failure = last
-        throw last
-    }
-
-    /** Reads `count` bytes of `source` at `offset`, and the file's size. */
-    private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long> {
-        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
-        try {
-            ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
-            val total = totalSize(ds.responseHeaders) ?: throw IOException("CDN 没有告知文件大小")
-            val out = ByteArrayOutputStream(count.toInt().coerceAtMost(1 shl 20))
-            val buf = ByteArray(32 shl 10)
-            while (out.size() < count) {
-                val n = ds.read(buf, 0, minOf(buf.size.toLong(), count - out.size()).toInt())
-                if (n == C.RESULT_END_OF_INPUT) break
-                out.write(buf, 0, n)
-            }
-            val bytes = out.toByteArray()
-            // Header and CENC index ranges are part of resource prewarming too. Keep their
-            // original bytes in RAM so the active player can reuse them instead of fetching again.
-            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = 2)
-            return bytes to total
-        } finally {
-            ds.close()
-        }
-    }
-}
-
 /** The file's size, from the response to a range request, or to a request for the whole file. */
 private fun totalSize(headers: Map<String, List<String>>): Long? {
     fun header(name: String) = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
