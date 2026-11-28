@@ -42,7 +42,6 @@ import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReceiver
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
 import com.kadaliao.kaixinguo.playback.PlaybackService
 import com.kadaliao.kaixinguo.ui.App
-import com.kadaliao.kaixinguo.ui.BirthdaySpecialDialog
 import com.kadaliao.kaixinguo.ui.StartFailed
 import com.kadaliao.kaixinguo.ui.Tab
 import com.kadaliao.kaixinguo.ui.KaixinguoTheme
@@ -72,7 +71,6 @@ class MainActivity : ComponentActivity() {
 
     private val app get() = application as KaixinguoApplication
     private var inPip by mutableStateOf(false)
-    private var showBirthdayWelcome by mutableStateOf(false)
     private var updateState by mutableStateOf<UpdateUiState?>(null)
     private var updateCheckInProgress = false
     private var updateJob: Job? = null
@@ -95,9 +93,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val birthdayPrefs = getSharedPreferences("birthday_special", Context.MODE_PRIVATE)
-        showBirthdayWelcome = !birthdayPrefs.getBoolean("welcome_shown", false)
-        if (showBirthdayWelcome) birthdayPrefs.edit().putBoolean("welcome_shown", true).apply()
         val model = app.model
         setContent {
             KaixinguoTheme {
@@ -113,12 +108,6 @@ class MainActivity : ComponentActivity() {
                             onContinueInstall = ::continueInstallConfirmation,
                             onOpenSystemInstaller = ::openSystemInstallerFallback,
                             onOpenBrowserDownload = ::openBrowserDownload,
-                        )
-                    }
-                    if (showBirthdayWelcome) {
-                        BirthdaySpecialDialog(
-                            welcome = true,
-                            onDismiss = { showBirthdayWelcome = false },
                         )
                     }
                 }
@@ -291,19 +280,19 @@ class MainActivity : ComponentActivity() {
             try {
                 val info = AppUpdater.check(this@MainActivity)
                 if (info != null) {
-                    Log.i("HongguoQuGuangUpdater", "Update available: ${info.versionName} (${info.versionCode})")
+                    Log.i("KaixinguoUpdater", "Update available: ${info.versionName} (${info.versionCode})")
                     updateState = UpdateUiState.Available(info)
                 } else if (showFeedback) {
-                    Log.i("HongguoQuGuangUpdater", "Manual update check: already latest")
+                    Log.i("KaixinguoUpdater", "Manual update check: already latest")
                     Toast.makeText(this@MainActivity, "当前已经是最新版本", Toast.LENGTH_LONG).show()
                 } else {
-                    Log.i("HongguoQuGuangUpdater", "Automatic update check completed; no newer release found")
+                    Log.i("KaixinguoUpdater", "Automatic update check completed; no newer release found")
                 }
             } catch (e: CancellationException) {
                 if (!showFeedback) automaticUpdateCheckStarted = false
                 throw e
             } catch (e: Exception) {
-                Log.w("HongguoQuGuangUpdater", "Update check failed (manual=$showFeedback)", e)
+                Log.w("KaixinguoUpdater", "Update check failed (manual=$showFeedback)", e)
                 val message = e.message?.take(100).orEmpty()
                 Toast.makeText(
                     this@MainActivity,
@@ -342,16 +331,16 @@ class MainActivity : ComponentActivity() {
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 updateState = UpdateUiState.AwaitingConfirmation(info, sessionId)
-                Log.i("HongguoQuGuangUpdater", "Waiting for system install confirmation; sessionId=$sessionId")
+                Log.i("KaixinguoUpdater", "Waiting for system install confirmation; sessionId=$sessionId")
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 updateState = null
-                Log.i("HongguoQuGuangUpdater", "Package update completed; sessionId=$sessionId")
+                Log.i("KaixinguoUpdater", "Package update completed; sessionId=$sessionId")
             }
             else -> {
                 val detail = AppUpdater.installFailureMessage(status, message)
                 updateState = UpdateUiState.Failed(info, detail, sessionId)
-                Log.w("HongguoQuGuangUpdater", "Package update failed; sessionId=$sessionId detail=$detail")
+                Log.w("KaixinguoUpdater", "Package update failed; sessionId=$sessionId detail=$detail")
             }
         }
     }
@@ -371,17 +360,17 @@ class MainActivity : ComponentActivity() {
         }
 
         Log.i(
-            "HongguoQuGuangUpdater",
+            "KaixinguoUpdater",
             "User tapped Continue install; launching stored PackageInstaller confirmation " +
                 "from foreground Activity, sessionId=$sessionId",
         )
         runCatching { startActivity(confirmation) }
             .onSuccess {
                 updateState = state.copy(launchError = null)
-                Log.i("HongguoQuGuangUpdater", "Foreground confirmation launch requested; sessionId=$sessionId")
+                Log.i("KaixinguoUpdater", "Foreground confirmation launch requested; sessionId=$sessionId")
             }
             .onFailure { error ->
-                Log.e("HongguoQuGuangUpdater", "Foreground confirmation launch failed; sessionId=$sessionId", error)
+                Log.e("KaixinguoUpdater", "Foreground confirmation launch failed; sessionId=$sessionId", error)
                 updateState = state.copy(
                     launchError = "${error.javaClass.simpleName}: ${error.message.orEmpty()}",
                 )
@@ -409,14 +398,14 @@ class MainActivity : ComponentActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 Log.i(
-                    "HongguoQuGuangUpdater",
+                    "KaixinguoUpdater",
                     "Opening verified APK with regular system installer; " +
                         "manufacturer=${Build.MANUFACTURER}, model=${Build.MODEL}, " +
                         "version=${info.versionName}, apk=${apk.name}, bytes=${apk.length()}",
                 )
                 startActivity(intent)
             } catch (error: Exception) {
-                Log.e("HongguoQuGuangUpdater", "Could not open verified APK with regular system installer", error)
+                Log.e("KaixinguoUpdater", "Could not open verified APK with regular system installer", error)
                 updateState = UpdateUiState.Failed(
                     info,
                     "无法打开系统安装器：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
@@ -435,11 +424,11 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(browserIntent, "使用浏览器下载开心果更新"))
             updateState = null
             Log.i(
-                "HongguoQuGuangUpdater",
+                "KaixinguoUpdater",
                 "Opened browser download: version=${info.versionName}, url=$url",
             )
         } catch (error: Exception) {
-            Log.e("HongguoQuGuangUpdater", "Could not open browser download", error)
+            Log.e("KaixinguoUpdater", "Could not open browser download", error)
             updateState = UpdateUiState.Failed(
                 info,
                 "无法打开浏览器下载：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
@@ -497,7 +486,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e("HongguoQuGuangUpdater", "Download or install submission failed", e)
+                Log.e("KaixinguoUpdater", "Download or install submission failed", e)
                 updateState = UpdateUiState.Failed(info, e.message ?: "未知错误", sessionId)
             }
         }

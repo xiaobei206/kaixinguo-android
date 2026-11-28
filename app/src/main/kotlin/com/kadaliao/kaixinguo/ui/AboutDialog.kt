@@ -25,16 +25,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/** The one-off birthday easter egg and the reusable app-information dialog. */
+/** A permanent app-information page, keeping the black-and-gold visual identity. */
 @Composable
-fun BirthdaySpecialDialog(
-    onDismiss: () -> Unit,
-    welcome: Boolean = false,
-) {
+fun AboutDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val packageInfo: PackageInfo? = runCatching {
         if (Build.VERSION.SDK_INT >= 33) {
-            context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0),
+            )
         } else {
             @Suppress("DEPRECATION")
             context.packageManager.getPackageInfo(context.packageName, 0)
@@ -59,50 +59,57 @@ fun BirthdaySpecialDialog(
             ) {
                 Text("✦", color = Color(0xFFE2C27A), style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "丅芈孒 生日特别版",
+                    "开心果",
                     color = Color(0xFFE2C27A),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                 )
-                Text("2026年11月28日", color = Color(0xFFC9B78D), style = MaterialTheme.typography.labelMedium)
                 Text(
-                    "愿快乐常伴，好剧常在。",
+                    "让好剧，轻松一点。",
                     color = Color(0xFFF4EBDD),
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                 )
-                Text("A Little Gift for 丅芈孒", color = Color(0xFFB5B0A5), style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "A LITTLE JOY IN EVERY PLAY",
+                    color = Color(0xFFC9B78D),
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    "MADE WITH CARE · BY EDISON",
+                    color = Color(0xFFB5B0A5),
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center,
+                )
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("应用名称", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("开心果", fontWeight = FontWeight.Medium)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("版本号", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("$versionName ($versionCode)", fontWeight = FontWeight.Medium)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("开发者", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Text("by Edison", fontWeight = FontWeight.Medium)
-                }
-                if (welcome) {
-                    Text(
-                        "生日快乐！这份小彩蛋已经收好，之后也可以在“我的”右上角菜单里再次打开。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                AboutInfoRow("应用名称", "开心果")
+                AboutInfoRow("版本号", "$versionName ($versionCode)")
+                AboutInfoRow("开发者", "Edison")
+                Text(
+                    "感谢你把好时光交给开心果。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                    textAlign = TextAlign.Center,
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(if (welcome) "开始使用" else "关闭") }
+            TextButton(onClick = onDismiss) { Text("关闭") }
         },
     )
+}
+
+@Composable
+private fun AboutInfoRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.weight(1f))
+        Text(value, fontWeight = FontWeight.Medium)
+    }
 }

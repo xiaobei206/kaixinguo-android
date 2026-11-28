@@ -232,7 +232,7 @@ jobs:
       - name: Upload APKs as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hongguo-quguang-android-${{ steps.version.outputs.version }}-${{ github.run_number }}-fixed-signing
+          name: kaixinguo-android-${{ steps.version.outputs.version }}-${{ github.run_number }}-fixed-signing
           path: |
             app/build/outputs/apk/release/kaixinguo-android-v${{ steps.version.outputs.version }}-*.apk
             app/build/outputs/apk/release/kaixinguo-android-v${{ steps.version.outputs.version }}-SHA256SUMS.txt
@@ -251,6 +251,22 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Correct the previous release title
+        if: github.event_name != 'pull_request' && steps.signing.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v0.4.51"
+          RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id' 2>/dev/null || true)"
+          if [[ -n "$RELEASE_ID" && "$RELEASE_ID" != "null" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f name="开心果 Android $TAG"
+            echo "Renamed $TAG to the 开心果 brand."
+          else
+            echo "::notice::No published release found for $TAG; nothing to rename."
+          fi
+
       - name: Publish GitHub Release
         if: steps.release_check.outputs.exists == 'false' && steps.signing.outputs.configured == 'true' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -258,7 +274,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           make_latest: legacy
-          name: 红果去广 Android v${{ steps.version.outputs.version }}
+          name: 开心果 Android v${{ steps.version.outputs.version }}
           body: ${{ steps.release_notes.outputs.body }}
           files: |
             app/build/outputs/apk/release/kaixinguo-android-v${{ steps.version.outputs.version }}-arm64-v8a.apk

@@ -244,7 +244,7 @@ fun MineScreen() {
     var menuExpanded by remember { mutableStateOf(false) }
     var receivingDiagnostics by remember { mutableStateOf(activity?.isDiagnosticReceiverEnabled() == true) }
     var inboxOpen by remember { mutableStateOf(false) }
-    var birthdayInfoOpen by remember { mutableStateOf(false) }
+    var aboutOpen by remember { mutableStateOf(false) }
     var inbox by remember { mutableStateOf(emptyList<PhoneDiagnosticReport>()) }
     var lastTvHandoff by remember { mutableStateOf(TvHandoffResultRecord.load(context)) }
 
@@ -292,10 +292,10 @@ fun MineScreen() {
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("关于开心果 · 丅芈孒生日特别版") },
+                        text = { Text("关于开心果") },
                         onClick = {
                             menuExpanded = false
-                            birthdayInfoOpen = true
+                            aboutOpen = true
                         },
                     )
                 }
@@ -364,8 +364,8 @@ fun MineScreen() {
         }
     }
 
-    if (birthdayInfoOpen) {
-        BirthdaySpecialDialog(onDismiss = { birthdayInfoOpen = false })
+    if (aboutOpen) {
+        AboutDialog(onDismiss = { aboutOpen = false })
     }
 
     if (inboxOpen) {
