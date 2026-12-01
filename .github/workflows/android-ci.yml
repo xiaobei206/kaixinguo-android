@@ -22,12 +22,24 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Checkout xiaobei206/openhongguo fork (main)
+      - name: Checkout xiaobei206/openhongguo release v1.0.0
         uses: actions/checkout@v4
         with:
           repository: xiaobei206/openhongguo
-          ref: main
+          ref: v1.0.0
           path: .build/openhongguo
+
+      - name: Verify pinned openhongguo release
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED=3d2131120b310b66805ff0d7b19a9b922b3ca5c7
+          ACTUAL="$(git -C .build/openhongguo rev-parse HEAD)"
+          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+            echo "::error::openhongguo v1.0.0 resolved to unexpected commit $ACTUAL"
+            exit 1
+          fi
+          echo "Using openhongguo v1.0.0 at $ACTUAL"
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
