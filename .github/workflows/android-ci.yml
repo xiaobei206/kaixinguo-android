@@ -41,7 +41,7 @@ jobs:
 
           stable = []
           for release in releases:
-              match = re.fullmatch(r"v(\\d+)\\.(\\d+)\\.(\\d+)", release.get("tag_name", ""))
+              match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release.get("tag_name", ""))
               if not match or release.get("draft") or release.get("prerelease"):
                   continue
               if not release.get("published_at"):
@@ -53,8 +53,8 @@ jobs:
 
           _, published_at, tag = max(stable)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"tag={tag}\\n")
-              output.write(f"published_at={published_at}\\n")
+              output.write(f"tag={tag}\n")
+              output.write(f"published_at={published_at}\n")
           print(f"Resolved openhongguo stable release {tag}, published {published_at}")
           PY
 
