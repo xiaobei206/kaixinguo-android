@@ -74,6 +74,8 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 
 第一次构建时 Gradle 会下载 Android SDK 37 平台和所需的依赖。APK 在 `app/build/outputs/apk/release/` 下，也可以连上手机用 `adb install` 装。
 
+**SDK 说明：** 上面的本地快捷构建如果没有传入 `-PpatchedOpenhongguoAar=...`，会使用 `io.github.beilunyang:openhongguo` 上游 Maven 回退依赖；它不等于正式 Release 使用的 SDK。官方 Release 工作流会自动解析 `xiaobei206/openhongguo` 最新稳定正式版，校验并记录源码 tag / SHA，应用开心果诊断补丁、构建 AAR，然后才编译和签名 APK。
+
 自己构建的包用的是你电脑上的调试密钥，和 Releases 里的签名不同，两者不能互相覆盖安装，要先卸载另一个（观看记录和收藏会一起删掉）。
 
 ## 使用
