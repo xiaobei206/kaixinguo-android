@@ -691,7 +691,7 @@ replace_once(
 		if err := ctx.Err(); err != nil {""",
 )
 
-replace_once(
+replace_if_present_once(
     "sdk/media.go",
     """	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -707,6 +707,23 @@ replace_once(
 			return nil, err
 		}
 		ticket := c.clock().UnixMilli()
+		query, headers, err := c.playbackSigner.Sign(""",
+)
+
+replace_if_present_once(
+    "sdk/media.go",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query, headers, err := c.playbackSigner.Sign(""",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2", path, attempt+1)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		query, headers, err := c.playbackSigner.Sign(""",
 )
 
