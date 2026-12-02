@@ -46,6 +46,10 @@ jobs:
                   continue
               if not release.get("published_at"):
                   continue
+              assets = {asset.get("name") for asset in release.get("assets", [])}
+              required_assets = {"openhongguo-android.aar", "natives.tgz", "SHA256SUMS.txt"}
+              if not required_assets.issubset(assets):
+                  continue
               stable.append((tuple(int(part) for part in match.groups()), release["published_at"], release["tag_name"]))
 
           if not stable:
