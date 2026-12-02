@@ -29,6 +29,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Pull-request validation uses SDK main so the patch is exercised
+          # against the exact unreleased source being prepared for v1.0.1.
+          # Actual APK releases always resolve the latest published stable tag.
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            echo "tag=main" >> "$GITHUB_OUTPUT"
+            echo "published_at=working-tree" >> "$GITHUB_OUTPUT"
+            echo "Testing against openhongguo main"
+            exit 0
+          fi
           gh api 'repos/xiaobei206/openhongguo/releases?per_page=100' > "$RUNNER_TEMP/openhongguo-releases.json"
           python3 - "$RUNNER_TEMP/openhongguo-releases.json" <<'PY'
           import json
