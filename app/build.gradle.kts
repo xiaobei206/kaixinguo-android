@@ -9,6 +9,9 @@ val keystore = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// Official release CI always builds a patched AAR from the latest stable
+// xiaobei206/openhongguo source release. This property-free dependency is only
+// a Maven fallback for local IDE builds and is not the official release SDK.
 val patchedOpenhongguoAar = providers.gradleProperty("patchedOpenhongguoAar").orNull
 
 android {
@@ -19,8 +22,8 @@ android {
         applicationId = "com.kadaliao.kaixinguo"
         minSdk = 28
         targetSdk = 36
-        versionCode = 63
-        versionName = "0.4.58"
+        versionCode = 64
+        versionName = "0.4.59"
     }
 
     signingConfigs {
@@ -72,7 +75,7 @@ dependencies {
     if (patchedOpenhongguoAar != null) {
         implementation(files(patchedOpenhongguoAar))
     } else {
-        implementation(libs.openhongguo) { artifact { type = "aar" } }
+        implementation(libs.openhongguo.upstream.fallback) { artifact { type = "aar" } }
     }
     implementation(libs.coroutines.android)
     implementation(libs.androidx.core)

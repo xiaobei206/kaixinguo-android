@@ -22,24 +22,78 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Checkout xiaobei206/openhongguo release v1.0.0
-        uses: actions/checkout@v4
-        with:
-          repository: xiaobei206/openhongguo
-          ref: v1.0.0
-          path: .build/openhongguo
-
-      - name: Verify pinned openhongguo release
+      - name: Resolve latest stable openhongguo release
+        id: sdk_release
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED=3d2131120b310b66805ff0d7b19a9b922b3ca5c7
+          # Pull-request validation uses SDK main so the patch is exercised
+          # against the exact unreleased source being prepared for v1.0.1.
+          # Actual APK releases always resolve the latest published stable tag.
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            echo "tag=main" >> "$GITHUB_OUTPUT"
+            echo "published_at=working-tree" >> "$GITHUB_OUTPUT"
+            echo "Testing against openhongguo main"
+            exit 0
+          fi
+          gh api 'repos/xiaobei206/openhongguo/releases?per_page=100' > "$RUNNER_TEMP/openhongguo-releases.json"
+          python3 - "$RUNNER_TEMP/openhongguo-releases.json" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              releases = json.load(handle)
+
+          stable = []
+          for release in releases:
+              match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", release.get("tag_name", ""))
+              if not match or release.get("draft") or release.get("prerelease"):
+                  continue
+              if not release.get("published_at"):
+                  continue
+              assets = {asset.get("name") for asset in release.get("assets", [])}
+              required_assets = {"openhongguo-android.aar", "natives.tgz", "SHA256SUMS.txt"}
+              if not required_assets.issubset(assets):
+                  continue
+              stable.append((tuple(int(part) for part in match.groups()), release["published_at"], release["tag_name"]))
+
+          if not stable:
+              raise SystemExit("No published stable openhongguo vX.Y.Z release found")
+
+          _, published_at, tag = max(stable)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"tag={tag}\n")
+              output.write(f"published_at={published_at}\n")
+          print(f"Resolved openhongguo stable release {tag}, published {published_at}")
+          PY
+
+      - name: Checkout resolved openhongguo release
+        uses: actions/checkout@v4
+        with:
+          repository: xiaobei206/openhongguo
+          ref: ${{ steps.sdk_release.outputs.tag }}
+          path: .build/openhongguo
+
+      - name: Verify and record openhongguo source identity
+        id: sdk_meta
+        env:
+          SDK_TAG: ${{ steps.sdk_release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
           ACTUAL="$(git -C .build/openhongguo rev-parse HEAD)"
-          if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-            echo "::error::openhongguo v1.0.0 resolved to unexpected commit $ACTUAL"
+          TAG_SHA="$(git -C .build/openhongguo rev-parse "${SDK_TAG}^{commit}")"
+          if [[ "$ACTUAL" != "$TAG_SHA" ]]; then
+            echo "::error::openhongguo ${SDK_TAG} checked out as $ACTUAL but tag resolves to $TAG_SHA"
             exit 1
           fi
-          echo "Using openhongguo v1.0.0 at $ACTUAL"
+          echo "tag=$SDK_TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$ACTUAL" >> "$GITHUB_OUTPUT"
+          echo "Using openhongguo $SDK_TAG at $ACTUAL"
 
       - name: Set up Go 1.26
         uses: actions/setup-go@v5
@@ -217,15 +271,22 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          OPENHONGGUO_TAG: ${{ steps.sdk_meta.outputs.tag }}
+          OPENHONGGUO_SHA: ${{ steps.sdk_meta.outputs.sha }}
         run: |
           set -euo pipefail
           awk -v version="$VERSION" '
             index($0, "## [" version "]") == 1 { found=1; print; next }
-            found && /^## \[/ { exit }
+            found && index($0, "## [") == 1 { exit }
             found { print }
             END { if (!found) exit 1 }
           ' CHANGELOG.md > release-notes.md
           cat >> release-notes.md <<EOF
+
+          ## SDK 构建基线
+          - openhongguo 正式版：${OPENHONGGUO_TAG}
+          - 源码提交：${OPENHONGGUO_SHA}
+          - APK 内含开心果专用诊断补丁；SDK 测试、应用单元测试、APK 签名与证书一致性检查均在发布前执行。
 
           ## 下载
           - **kaixinguo-android-v${VERSION}-arm64-v8a.apk**：推荐近年安卓手机（华为、荣耀、小米、OPPO、vivo 等）
@@ -261,22 +322,6 @@ jobs:
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Correct the previous release title
-        if: github.event_name != 'pull_request' && steps.signing.outputs.configured == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="v0.4.51"
-          RELEASE_ID="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id' 2>/dev/null || true)"
-          if [[ -n "$RELEASE_ID" && "$RELEASE_ID" != "null" ]]; then
-            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -f name="开心果 Android $TAG"
-            echo "Renamed $TAG to the 开心果 brand."
-          else
-            echo "::notice::No published release found for $TAG; nothing to rename."
           fi
 
       - name: Publish GitHub Release

@@ -681,6 +681,74 @@ func guestReady""",
 )
 
 replace_once(
+    "sdk/media.go",
+    """		c.ensurePlaybackDeviceActivated(ctx, p)
+		if err := ctx.Err(); err != nil {""",
+    """		c.ensurePlaybackDeviceActivated(ctx, p)
+		if c.logger != nil {
+			c.logger.Printf("playback profile: %s", profileDiagnostic(p))
+		}
+		if err := ctx.Err(); err != nil {""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query, headers, err := c.playbackSigner.Sign(""",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2", path, attempt+1)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query, headers, err := c.playbackSigner.Sign(""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
+		if ctxErr := ctx.Err(); ctxErr != nil {""",
+    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
+		if err != nil && c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2 failed: %v", path, attempt+1, err)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """				multiErr := err
+				tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)""",
+    """				multiErr := err
+				if c.logger != nil {
+					c.logger.Printf("playback video_tab fallback after multi-model failure: %v", multiErr)
+				}
+				tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)
+				if tabErr != nil && c.logger != nil {
+					c.logger.Printf("playback video_tab fallback failed: %v", tabErr)
+				}""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+				if ctxErr := ctx.Err(); ctxErr != nil {""",
+    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+				if c.logger != nil {
+					c.logger.Printf("playback legacy fallback attempt")
+				}
+				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+				if legacyErr != nil && c.logger != nil {
+					c.logger.Printf("playback legacy fallback failed: %v", legacyErr)
+				}
+				if ctxErr := ctx.Err(); ctxErr != nil {""",
+)
+replace_once(
     "sdk/reset.go",
     """func (c *Client) resetDevice(ctx context.Context) error {
 	if c.profileStore == nil {
@@ -719,64 +787,9 @@ replace_once(
 }""",
 )
 
-replace_once(
-    "sdk/media.go",
-    """		var raw []byte
-		for attempt := 0; attempt < 2; attempt++ {
-			if err = ctx.Err(); err != nil {""",
-    """		if c.logger != nil {
-			c.logger.Printf("playback profile: %s", profileDiagnostic(p))
-		}
-		var raw []byte
-		for attempt := 0; attempt < 2; attempt++ {
-			if c.logger != nil {
-				c.logger.Printf("playback V5 attempt %d/2", attempt+1)
-			}
-			if err = ctx.Err(); err != nil {""",
-)
 
-replace_once(
-    "sdk/media.go",
-    """			raw, _, err = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackV5+"?"+query, headers, body)
-			if ctxErr := ctx.Err(); ctxErr != nil {""",
-    """			raw, _, err = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackV5+"?"+query, headers, body)
-			if err != nil && c.logger != nil {
-				c.logger.Printf("playback V5 attempt %d/2 failed: %v", attempt+1, err)
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {""",
-)
 
-replace_once(
-    "sdk/media.go",
-    """			v5Err := err
-			tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)""",
-    """			v5Err := err
-			if c.logger != nil {
-				c.logger.Printf("playback video_tab fallback after V5 failure: %v", v5Err)
-			}
-			tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)
-			if tabErr != nil && c.logger != nil {
-				c.logger.Printf("playback video_tab fallback failed: %v", tabErr)
-			}""",
-)
 
-replace_once(
-    "sdk/media.go",
-    """				ticket := c.clock().UnixMilli()
-				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				raw, _, err = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
-				if ctxErr := ctx.Err(); ctxErr != nil {""",
-    """				ticket := c.clock().UnixMilli()
-				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				if c.logger != nil {
-					c.logger.Printf("playback legacy attempt")
-				}
-				raw, _, err = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
-				if err != nil && c.logger != nil {
-					c.logger.Printf("playback legacy attempt failed: %v", err)
-				}
-				if ctxErr := ctx.Err(); ctxErr != nil {""",
-)
 
 with (ROOT / "sdk/profile_diagnostic_test.go").open("w", encoding="utf-8") as f:
     f.write("""package sdk
@@ -876,7 +889,7 @@ replace_function(
 	if !errors.Is(err, sdk.ErrAnonymousLimited) {
 		t.Fatalf("err = %v", err)
 	}
-	if s.registers != 1 || s.playbacks != 1 {
+	if s.registers != 1 || s.playbacks != 3 {
 		t.Fatalf("empty response rotated identity: registers = %d playbacks = %d", s.registers, s.playbacks)
 	}
 	if strings.Contains(strings.Join(logs.lines, "\\n"), "registering a new one") {
@@ -895,7 +908,7 @@ replace_function(
 	if !errors.Is(err, sdk.ErrAnonymousLimited) {
 		t.Fatalf("err = %v", err)
 	}
-	if s.registers != 1 || s.playbacks != 1 {
+	if s.registers != 1 || s.playbacks != 3 {
 		t.Fatalf("empty response consumed reset budget: registers = %d playbacks = %d", s.registers, s.playbacks)
 	}
 }""",
