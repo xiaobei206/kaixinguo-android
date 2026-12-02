@@ -697,6 +697,7 @@ replace_once(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		ticket := c.clock().UnixMilli()
 		query, headers, err := c.playbackSigner.Sign(""",
     """	for attempt := 0; attempt < 2; attempt++ {
 		if c.logger != nil {
@@ -705,6 +706,7 @@ replace_once(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		ticket := c.clock().UnixMilli()
 		query, headers, err := c.playbackSigner.Sign(""",
 )
 
