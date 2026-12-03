@@ -150,4 +150,32 @@ class PlaybackFailureTest {
         assertTrue(report.contains("<query-redacted>"))
     }
 
+    @Test
+    fun fallbackRecovers110001HttpResponseFromRecentSdkPlaybackTrace() {
+        val trace = SdkApiTrace(
+            time = "2026-12-03T11:42:35.413288Z",
+            message = "playback response method=POST url=https://api5-normal-sinfonlinea.fqnovel.com/novel/player/video_detail/v1/ status=200 transferred_bytes=125 decoded_bytes=125 content_type=application/json content_encoding= duration_ms=126 stage=server_business_error server_trace=x-tt-logid=trace-110001",
+        )
+        val failure = PlaybackFailure.fallback(
+            "openhongguo: 未知异常 (code 110001, unknown)",
+            "episode-110001",
+            listOf(trace),
+        )
+        val report = failure.toReport()
+
+        assertEquals("110001", failure.serverBusinessCode)
+        assertEquals("unknown", failure.serverErrorName)
+        assertEquals("未知异常", failure.serverErrorMessage)
+        assertEquals(200, failure.httpStatus)
+        assertEquals("POST", failure.requestMethod)
+        assertEquals("api5-normal-sinfonlinea.fqnovel.com/novel/player/video_detail/v1/", failure.endpoint)
+        assertEquals(125, failure.responseBytes)
+        assertEquals(125, failure.decodedResponseBytes)
+        assertEquals("application/json", failure.responseContentType)
+        assertTrue(failure.canRefreshDevice)
+        assertTrue(report.contains("stage=server_business_error"))
+        assertTrue(report.contains("建议刷新匿名设备重试：true"))
+    }
+
+
 }

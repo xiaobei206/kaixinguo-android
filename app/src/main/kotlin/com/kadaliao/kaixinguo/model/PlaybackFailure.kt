@@ -311,7 +311,9 @@ data class PlaybackFailure(
     val media: VideoFailureDetails? = null,
 ) {
     val canRefreshDevice: Boolean
-        get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name || sdkCode == ErrorCode.DEVICE_REJECTED.name
+        get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name ||
+            sdkCode == ErrorCode.DEVICE_REJECTED.name ||
+            serverBusinessCode == "110001"
 
     fun toReport(): String = buildString {
         appendLine("开心果 Android 播放故障诊断")
@@ -335,6 +337,7 @@ data class PlaybackFailure(
         appendLine("响应体说明：" + responseBodyNote)
         appendLine("SDK 建议可重试：" + retryable)
         appendLine("SDK 建议等待：" + retryAfterMs + " ms")
+        appendLine("建议刷新匿名设备重试：" + canRefreshDevice)
         appendLine("手机和设备环境：" + SdkDiagnostics.environmentSummary())
         appendLine("隐私说明：匿名标识只显示短摘要；不记录原始设备 ID、Cookie、Token、签名或完整响应体。")
         appendLine("最近 SDK 请求记录：")
@@ -403,6 +406,9 @@ data class PlaybackFailure(
     companion object {
         private val businessCode = Regex("""\(code\s+([^,]+),\s+([^)]+)\)$""")
         private val httpStatusInMessage = Regex("""HTTP\s+(\d{3})""")
+        private val playbackResponseTrace = Regex(
+            """playback response method=(\S+) url=(https?://\S+) status=(\d{3}) transferred_bytes=(\d+) decoded_bytes=(\S+) content_type=(\S*) content_encoding=(\S*) duration_ms=(\d+) stage=(\S+) server_trace=(.*)"""
+        )
 
         private fun OpenhongguoException.stringExtra(property: String): String? {
             val getter = "get" + property.replaceFirstChar { it.uppercase() }
@@ -522,25 +528,68 @@ data class PlaybackFailure(
             message: String,
             episodeId: String,
             recentEvents: List<SdkApiTrace>,
-        ): PlaybackFailure = PlaybackFailure(
-            occurredAt = Instant.now().toString(),
-            episodeId = episodeId,
-            sdkCode = "PLAYER_FAILURE_NO_MEDIA_DIAGNOSTIC",
-            sdkMessage = sanitizeDiagnosticText(message),
-            serverBusinessCode = null,
-            serverErrorName = null,
-            serverErrorMessage = null,
-            httpStatus = null,
-            requestMethod = null,
-            endpoint = null,
-            responseBytes = null,
-            decodedResponseBytes = null,
-            responseContentType = null,
-            responseContentEncoding = null,
-            responseBodyNote = "没有取得底层媒体异常对象；本报告仍包含可用的 SDK 请求历史、应用版本、设备环境和网络状态。请在发生实际播放失败时立即复制本报告。",
-            retryable = false,
-            retryAfterMs = 0L,
-            events = recentEvents,
-        )
+        ): PlaybackFailure {
+            val safeMessage = sanitizeDiagnosticText(message)
+            val businessMatch = businessCode.find(safeMessage)
+            val serverCode = businessMatch?.groupValues?.get(1)?.trim()
+            val serverName = businessMatch?.groupValues?.get(2)?.trim()
+            val serverMessage = if (businessMatch != null) {
+                safeMessage.substringAfter("openhongguo: ", safeMessage).substringBeforeLast(" (code ")
+            } else null
+            val responseMatch = recentEvents.asReversed().firstNotNullOfOrNull {
+                playbackResponseTrace.find(it.message)
+            }
+            val responseUrl = responseMatch?.groupValues?.get(2)
+            val endpoint = responseUrl
+                ?.substringAfter("://")
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+            val status = responseMatch?.groupValues?.get(3)?.toIntOrNull()
+                ?: httpStatusInMessage.find(safeMessage)?.groupValues?.get(1)?.toIntOrNull()
+            val responseBytes = responseMatch?.groupValues?.get(4)?.toIntOrNull()
+            val decodedBytes = responseMatch?.groupValues?.get(5)?.toIntOrNull()
+            val contentType = responseMatch?.groupValues?.get(6)?.takeIf { it.isNotBlank() }
+            val contentEncoding = responseMatch?.groupValues?.get(7)?.takeIf { it.isNotBlank() }
+            val method = responseMatch?.groupValues?.get(1)
+            val stage = responseMatch?.groupValues?.get(9)
+            val traceId = responseMatch?.groupValues?.get(10)?.takeIf { it.isNotBlank() }
+
+            val bodyNote = when {
+                serverCode == "110001" && responseMatch != null ->
+                    "已从 SDK 播放响应日志恢复上游业务错误：HTTP " + status +
+                        "，stage=" + stage + "，传输 " + (responseBytes ?: "未知") +
+                        " bytes，解压后 " + (decodedBytes ?: "未知") +
+                        " bytes。该错误发生在获取播放模型阶段，尚未进入 CDN Range 下载。"
+                serverCode != null || serverMessage != null ->
+                    "已从 SDK 错误文本恢复服务器业务码和 message；没有底层异常对象，HTTP/响应元数据仅在请求日志可用时回填。"
+                responseMatch != null ->
+                    "没有取得底层媒体异常对象；已从 SDK 播放响应日志回填 HTTP " + status +
+                        "、接口路径、字节数及 stage=" + stage + "。"
+                else ->
+                    "没有取得底层媒体异常对象；本报告仍包含可用的 SDK 请求历史、应用版本、设备环境和网络状态。"
+            }
+            val detailNote = if (traceId != null) bodyNote + "；上游追踪：" + sanitizeDiagnosticText(traceId) else bodyNote
+
+            return PlaybackFailure(
+                occurredAt = Instant.now().toString(),
+                episodeId = episodeId,
+                sdkCode = "PLAYER_FAILURE_NO_MEDIA_DIAGNOSTIC",
+                sdkMessage = safeMessage,
+                serverBusinessCode = serverCode,
+                serverErrorName = serverName,
+                serverErrorMessage = serverMessage,
+                httpStatus = status,
+                requestMethod = method,
+                endpoint = endpoint,
+                responseBytes = responseBytes,
+                decodedResponseBytes = decodedBytes,
+                responseContentType = contentType,
+                responseContentEncoding = contentEncoding,
+                responseBodyNote = detailNote,
+                retryable = false,
+                retryAfterMs = 0L,
+                events = recentEvents,
+            )
+        }
     }
 }
