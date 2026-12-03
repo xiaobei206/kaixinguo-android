@@ -33,7 +33,7 @@ interface VideoListener {
     fun ended()
 
     /** The episode can't go on; `message` says why, in the viewer's words. */
-    fun failed(message: String, decoderFailure: Boolean = false)
+    fun failed(message: String, decoderFailure: Boolean = false, details: VideoFailureDetails? = null)
 
     /** The episode's picture, as width over height, once the video knows it. */
     fun aspectChanged(aspect: Float)
@@ -47,6 +47,11 @@ class VideoItem(
     val subtitle: String,
     val artwork: ByteArray?,
     val artworkUri: String,
+    val quality: Int = 0,
+    val codec: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val bitrate: Long = 0L,
 )
 
 /**
@@ -235,7 +240,8 @@ class Player internal constructor(
         video.listener = object : VideoListener {
             override fun statusChanged() = timeControlChanged()
             override fun ended() = this@Player.ended()
-            override fun failed(message: String, decoderFailure: Boolean) = itemFailed(message, decoderFailure)
+            override fun failed(message: String, decoderFailure: Boolean, details: VideoFailureDetails?) =
+                itemFailed(message, decoderFailure, details)
             override fun aspectChanged(aspect: Float) {
                 if (episodeID.isNotEmpty()) wide = aspect > 1f
             }
@@ -244,6 +250,10 @@ class Player internal constructor(
 
     /** The series playing, once its page has loaded. */
     val page: SeriesPage? get() = seriesID?.let { app.seriesEntry(it) }
+
+    /** Current episode identifier for reports, including failures before ExoPlayer is prepared. */
+    val diagnosticEpisodeId: String
+        get() = episodeID.ifBlank { page?.episode(number)?.id.orEmpty() }
 
     // MARK: - Starting an episode
 
@@ -379,7 +389,10 @@ class Player internal constructor(
         if (s.width > 0 && s.height > 0) wide = s.width > s.height
         val series = sp.series
         val cover = series?.coverUrl.orEmpty()
-        return VideoItem(uri, ep.id, series?.title.orEmpty(), "第 ${ep.number} 集", app.artwork(cover), cover)
+        return VideoItem(
+            uri, ep.id, series?.title.orEmpty(), "第 ${ep.number} 集", app.artwork(cover), cover,
+            quality = quality, codec = s.codec, width = s.width, height = s.height, bitrate = s.bitrate.toLong(),
+        )
     }
 
     /** Lets the episode go, as another starts; `keep` leaves it on screen, paused, until the next replaces it. */
@@ -700,7 +713,11 @@ class Player internal constructor(
         }
     }
 
-    private fun itemFailed(message: String, decoderFailure: Boolean = false) {
+    private fun itemFailed(
+        message: String,
+        decoderFailure: Boolean = false,
+        details: VideoFailureDetails? = null,
+    ) {
         if (episodeID.isEmpty()) return
         debugLog { "player: $message" }
         if (decoderFailure && !decoderFallbackTried) {
@@ -712,12 +729,16 @@ class Player internal constructor(
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
                 preferredQuality = lower
+                SdkDiagnostics.record("playback decoder fallback: ${quality}p -> ${lower}p; ${details?.errorCodeName ?: message}")
                 debugLog { "decoder failed at ${quality}p; retrying at ${lower}p from ${resumeAt}s" }
                 play(id, number, resumeAt.coerceAtLeast(0.0))
                 return
             }
         }
-        state = PlayerState.Failed(message)
+        val failure = details?.let {
+            PlaybackFailure.fromVideoError(it, episodeID, SdkDiagnostics.snapshot())
+        } ?: PlaybackFailure.fallback(message, episodeID, SdkDiagnostics.snapshot())
+        state = PlayerState.Failed(message, failure)
         futures.remove(episodeID)
     }
 

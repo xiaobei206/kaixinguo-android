@@ -104,6 +104,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val measuredUpstream = object : DataSource.Factory {
             override fun createDataSource(): DataSource = upstream.createDataSource().apply {
                 addTransferListener(networkTransferListener)
+                addTransferListener(PlaybackDiagnostics)
             }
         }
         return object : DataSource.Factory {

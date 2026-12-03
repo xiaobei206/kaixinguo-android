@@ -248,6 +248,47 @@ fun Feed.toDebugReport(failure: Throwable): String = buildString {
     appendLine("隐私处理：URL 查询参数整体移除；常见 Cookie/Token/签名/设备标识字段脱敏；不包含原始游标、Cookie、Token、完整请求或响应正文。")
 }
 
+data class VideoFailureDetails(
+    val errorCode: Int,
+    val errorCodeName: String,
+    val exceptionType: String,
+    val exceptionMessage: String,
+    val causeChain: List<String>,
+    val stackTrace: List<String>,
+    val mediaUri: String?,
+    val requestUri: String?,
+    val requestMethod: String?,
+    val requestPosition: Long?,
+    val requestLength: Long?,
+    val httpStatus: Int?,
+    val httpResponseMessage: String?,
+    val responseHeaders: List<String>,
+    val currentPositionMs: Long,
+    val bufferedPositionMs: Long,
+    val durationMs: Long?,
+    val playbackState: String,
+    val playWhenReady: Boolean,
+    val isPlaying: Boolean,
+    val isLoading: Boolean,
+    val connectionSpeedBps: Long,
+    val networkBytesLast20Seconds: Long,
+    val totalNetworkBytes: Long,
+    val networkActive: Boolean,
+    val videoCodec: String,
+    val audioCodec: String,
+    val decoderName: String,
+    val decoderHardware: Boolean?,
+    val width: Int,
+    val height: Int,
+    val frameRate: Float,
+    val bitrate: Int,
+    val droppedFrames: Long,
+    val networkSamples: List<Long>,
+    val transferEvents: List<String>,
+    val sessionEvents: List<String>,
+)
+
+/** A copy-ready playback failure report. Media3 data is optional for failures before media loading. */
 data class PlaybackFailure(
     val occurredAt: String,
     val episodeId: String,
@@ -267,6 +308,7 @@ data class PlaybackFailure(
     val retryable: Boolean,
     val retryAfterMs: Long,
     val events: List<SdkApiTrace>,
+    val media: VideoFailureDetails? = null,
 ) {
     val canRefreshDevice: Boolean
         get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name || sdkCode == ErrorCode.DEVICE_REJECTED.name
@@ -276,13 +318,16 @@ data class PlaybackFailure(
         appendLine("时间：" + occurredAt)
         appendLine("Episode ID：" + episodeId)
         appendLine("SDK 错误代码：" + sdkCode)
-        appendLine("SDK 错误信息：" + sdkMessage)
+        appendLine("SDK 错误信息：" + sanitizeDiagnosticText(sdkMessage))
+        appendLine("应用版本：" + sanitizeDiagnosticText(SdkDiagnostics.appVersionSummary()))
+        appendLine("设备环境：" + sanitizeDiagnosticText(SdkDiagnostics.environmentSummary()))
+        appendLine("网络状态：" + sanitizeDiagnosticText(SdkDiagnostics.networkSummary()))
         appendLine("服务器原始业务码：" + (serverBusinessCode ?: "服务器未提供或 SDK 未取得"))
         appendLine("服务器业务码名称：" + (serverErrorName ?: "未取得"))
-        appendLine("服务器原始错误信息：" + (serverErrorMessage ?: "未取得"))
+        appendLine("服务器原始错误信息：" + sanitizeDiagnosticText(serverErrorMessage ?: "未取得"))
         appendLine("HTTP 状态码：" + (httpStatus?.toString() ?: "未取得"))
         appendLine("请求方法：" + (requestMethod ?: "未取得"))
-        appendLine("接口路径：" + (endpoint ?: "未取得"))
+        appendLine("接口路径：" + sanitizeDiagnosticText(endpoint ?: "未取得"))
         appendLine("响应字节数（传输）：" + (responseBytes?.toString() ?: "SDK 未提供"))
         appendLine("响应字节数（解压后）：" + (decodedResponseBytes?.toString() ?: "SDK 未提供"))
         appendLine("Content-Type：" + (responseContentType ?: "未提供"))
@@ -294,7 +339,65 @@ data class PlaybackFailure(
         appendLine("隐私说明：匿名标识只显示短摘要；不记录原始设备 ID、Cookie、Token、签名或完整响应体。")
         appendLine("最近 SDK 请求记录：")
         if (events.isEmpty()) appendLine("（无）")
-        events.forEach { appendLine(it.time + "  " + it.message) }
+        events.takeLast(128).forEach { appendLine(it.time + "  " + sanitizeDiagnosticText(it.message)) }
+
+        media?.let { details ->
+            appendLine()
+            appendLine("===== Media3 / ExoPlayer 故障详情 =====")
+            appendLine("Media3 errorCode：" + details.errorCode)
+            appendLine("Media3 errorCodeName：" + sanitizeDiagnosticText(details.errorCodeName))
+            appendLine("异常类型：" + sanitizeDiagnosticText(details.exceptionType))
+            appendLine("异常信息：" + sanitizeDiagnosticText(details.exceptionMessage))
+            appendLine("发生时媒体 URI（已去除查询参数）：" + sanitizeDiagnosticText(details.mediaUri ?: "未取得"))
+            appendLine("失败请求 URI（已去除查询参数）：" + sanitizeDiagnosticText(details.requestUri ?: "未取得"))
+            appendLine("HTTP 请求方法：" + (details.requestMethod ?: "未取得"))
+            appendLine("HTTP 状态码：" + (details.httpStatus?.toString() ?: "未取得"))
+            appendLine("HTTP 状态描述：" + sanitizeDiagnosticText(details.httpResponseMessage ?: "未取得"))
+            appendLine("Range 起始偏移：" + (details.requestPosition?.toString() ?: "未取得"))
+            appendLine("Range 请求长度：" + (details.requestLength?.toString() ?: "未取得"))
+            appendLine("失败时播放位置：" + details.currentPositionMs + " ms")
+            appendLine("失败时缓冲位置：" + details.bufferedPositionMs + " ms")
+            appendLine("媒体总时长：" + (details.durationMs?.toString() ?: "未取得") + " ms")
+            appendLine("ExoPlayer 状态：" + details.playbackState)
+            appendLine("playWhenReady=" + details.playWhenReady + "；isPlaying=" + details.isPlaying + "；isLoading=" + details.isLoading)
+            appendLine()
+            appendLine("===== HTTP 错误响应头（仅安全白名单） =====")
+            if (details.responseHeaders.isEmpty()) appendLine("（没有取得 HTTP 错误响应头；不会读取 Cookie/Authorization）")
+            details.responseHeaders.forEach { appendLine(sanitizeDiagnosticText(it)) }
+            appendLine()
+            appendLine("===== 网络传输与吞吐 =====")
+            appendLine("当前估算吞吐：" + details.connectionSpeedBps + " bit/s")
+            appendLine("最近 20 秒实际网络字节：" + details.networkBytesLast20Seconds)
+            appendLine("本集累计网络传输字节：" + details.totalNetworkBytes)
+            appendLine("网络请求当前活跃：" + details.networkActive)
+            appendLine("每 250ms 一个采样桶（共 " + details.networkSamples.size + " 桶，旧到新）：" + details.networkSamples.joinToString(","))
+            appendLine()
+            appendLine("===== 视频/音频格式与解码器 =====")
+            appendLine("视频编码：" + sanitizeDiagnosticText(details.videoCodec.ifBlank { "尚未识别" }))
+            appendLine("音频编码：" + sanitizeDiagnosticText(details.audioCodec.ifBlank { "尚未识别" }))
+            appendLine("实际解码器：" + sanitizeDiagnosticText(details.decoderName.ifBlank { "尚未初始化" }))
+            appendLine("硬件解码：" + (details.decoderHardware?.toString() ?: "未知"))
+            appendLine("分辨率：" + details.width + " × " + details.height)
+            appendLine("帧率：" + details.frameRate)
+            appendLine("码率：" + details.bitrate + " bit/s")
+            appendLine("累计丢帧：" + details.droppedFrames)
+            appendLine()
+            appendLine("===== 传输请求历史（最多 " + details.transferEvents.size + " 条） =====")
+            if (details.transferEvents.isEmpty()) appendLine("（没有捕获到网络 DataSource TransferListener 事件）")
+            details.transferEvents.forEach { appendLine(sanitizeDiagnosticText(it)) }
+            appendLine()
+            appendLine("===== 播放会话事件（最多 " + details.sessionEvents.size + " 条） =====")
+            if (details.sessionEvents.isEmpty()) appendLine("（无）")
+            details.sessionEvents.forEach { appendLine(sanitizeDiagnosticText(it)) }
+            appendLine()
+            appendLine("===== Media3 异常原因链 =====")
+            details.causeChain.forEachIndexed { index, item -> appendLine("[" + index + "] " + sanitizeDiagnosticText(item)) }
+            appendLine()
+            appendLine("===== Media3 调用栈（最多 " + details.stackTrace.size + " 帧） =====")
+            details.stackTrace.forEach { appendLine("  " + sanitizeDiagnosticText(it)) }
+        }
+        appendLine()
+        appendLine("隐私处理：URL 查询参数整体移除；HTTP 响应头只输出 Content-Type/Range/Length/Server/Cache/Date 等白名单，不复制 Cookie、Authorization、Token 或签名。")
     }
 
     companion object {
@@ -378,5 +481,66 @@ data class PlaybackFailure(
                 events = recentEvents,
             )
         }
+
+        fun fromVideoError(
+            details: VideoFailureDetails,
+            episodeId: String,
+            recentEvents: List<SdkApiTrace>,
+        ): PlaybackFailure {
+            fun header(name: String): String? = details.responseHeaders.firstOrNull {
+                it.substringBefore(':').equals(name, ignoreCase = true)
+            }?.substringAfter(':')?.trim()?.takeIf { it.isNotBlank() }
+
+            return PlaybackFailure(
+                occurredAt = Instant.now().toString(),
+                episodeId = episodeId,
+                sdkCode = "MEDIA3_" + details.errorCodeName,
+                sdkMessage = sanitizeDiagnosticText(details.exceptionMessage.ifBlank { details.exceptionType }),
+                serverBusinessCode = null,
+                serverErrorName = null,
+                serverErrorMessage = details.httpResponseMessage?.let(::sanitizeDiagnosticText),
+                httpStatus = details.httpStatus,
+                requestMethod = details.requestMethod,
+                endpoint = details.requestUri,
+                responseBytes = null,
+                decodedResponseBytes = null,
+                responseContentType = header("Content-Type"),
+                responseContentEncoding = header("Content-Encoding"),
+                responseBodyNote = if (details.httpStatus != null) {
+                    "Media3 媒体请求收到 HTTP " + details.httpStatus + "；请结合 Range 偏移、Content-Range、响应头和传输历史判断。"
+                } else {
+                    "错误发生在 Media3 媒体加载/解码阶段；底层没有暴露 HTTP 状态码时，不会推测为服务器错误。"
+                },
+                retryable = false,
+                retryAfterMs = 0L,
+                events = recentEvents,
+                media = details,
+            )
+        }
+
+        fun fallback(
+            message: String,
+            episodeId: String,
+            recentEvents: List<SdkApiTrace>,
+        ): PlaybackFailure = PlaybackFailure(
+            occurredAt = Instant.now().toString(),
+            episodeId = episodeId,
+            sdkCode = "PLAYER_FAILURE_NO_MEDIA_DIAGNOSTIC",
+            sdkMessage = sanitizeDiagnosticText(message),
+            serverBusinessCode = null,
+            serverErrorName = null,
+            serverErrorMessage = null,
+            httpStatus = null,
+            requestMethod = null,
+            endpoint = null,
+            responseBytes = null,
+            decodedResponseBytes = null,
+            responseContentType = null,
+            responseContentEncoding = null,
+            responseBodyNote = "没有取得底层媒体异常对象；本报告仍包含可用的 SDK 请求历史、应用版本、设备环境和网络状态。请在发生实际播放失败时立即复制本报告。",
+            retryable = false,
+            retryAfterMs = 0L,
+            events = recentEvents,
+        )
     }
 }

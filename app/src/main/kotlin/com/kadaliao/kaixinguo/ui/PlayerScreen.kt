@@ -191,6 +191,8 @@ import com.kadaliao.kaixinguo.model.Fav
 import com.kadaliao.kaixinguo.model.Lanes
 import com.kadaliao.kaixinguo.model.Player
 import com.kadaliao.kaixinguo.model.PlayerState
+import com.kadaliao.kaixinguo.model.PlaybackFailure
+import com.kadaliao.kaixinguo.model.SdkDiagnostics
 import com.kadaliao.kaixinguo.model.Sleep
 import com.kadaliao.kaixinguo.model.favLabel
 import com.kadaliao.kaixinguo.MainActivity
@@ -940,23 +942,30 @@ private fun PlayerOverlay() {
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Text(s.message, color = Color.White, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    val d = s.diagnostic
-                    if (d != null) {
-                        Text(
-                            "完整请求过程、响应信息和设备环境已收集",
-                            color = Color.LightGray,
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                        )
-                        Button(
-                            onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("开心果播放诊断", d.toReport()))
-                                AndroidToast.makeText(context, "完整诊断信息已复制", AndroidToast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text("复制完整诊断信息") }
-                    }
+                    val hasFullDiagnostic = s.diagnostic != null
+                    val d = s.diagnostic ?: PlaybackFailure.fallback(
+                        s.message,
+                        player.diagnosticEpisodeId,
+                        SdkDiagnostics.snapshot(),
+                    )
+                    Text(
+                        if (hasFullDiagnostic) {
+                            "Media3、HTTP/Range、网络传输、编解码器、SDK 请求与设备环境诊断已收集"
+                        } else {
+                            "此错误未提供底层异常对象；已生成基础报告和当前可取得的 SDK、网络及设备信息"
+                        },
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("开心果播放诊断", d.toReport()))
+                            AndroidToast.makeText(context, "播放诊断信息已复制", AndroidToast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("复制完整诊断信息") }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = player::retry) { Text("重试") }
                         if (player.hasNext) OutlinedButton(onClick = { player.step(1) }) { Text("下一集") }

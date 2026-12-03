@@ -56,4 +56,98 @@ class PlaybackFailureTest {
         assertEquals(200, failure.httpStatus)
         assertEquals("api.example/novel/player/video_model/v1/", failure.endpoint)
     }
+    @Test
+    fun media3HttpRangeFailureExportsRequestNetworkCodecAndCauseDetails() {
+        val detail = VideoFailureDetails(
+            errorCode = 2000,
+            errorCodeName = "ERROR_CODE_IO_BAD_HTTP_STATUS",
+            exceptionType = "HttpDataSource.InvalidResponseCodeException",
+            exceptionMessage = "Response code: 416",
+            causeChain = listOf(
+                "HttpDataSource.InvalidResponseCodeException: Response code: 416",
+                "java.io.IOException: range not satisfiable",
+            ),
+            stackTrace = listOf("at androidx.media3.datasource.DefaultHttpDataSource.open"),
+            mediaUri = "kaixinguo-stream://episode/episode-1",
+            requestUri = "https://cdn.example/video/episode-1.mp4",
+            requestMethod = "GET",
+            requestPosition = 65536L,
+            requestLength = 65536L,
+            httpStatus = 416,
+            httpResponseMessage = "Range Not Satisfiable",
+            responseHeaders = listOf(
+                "Content-Type: video/mp4",
+                "Content-Range: bytes */123456",
+                "Accept-Ranges: bytes",
+                "Server: openresty",
+            ),
+            currentPositionMs = 12000L,
+            bufferedPositionMs = 12500L,
+            durationMs = 360000L,
+            playbackState = "BUFFERING",
+            playWhenReady = true,
+            isPlaying = false,
+            isLoading = true,
+            connectionSpeedBps = 1024L,
+            networkBytesLast20Seconds = 65536L,
+            totalNetworkBytes = 262144L,
+            networkActive = false,
+            videoCodec = "hvc1",
+            audioCodec = "mp4a.40.2",
+            decoderName = "c2.qti.hevc.decoder",
+            decoderHardware = true,
+            width = 1920,
+            height = 1080,
+            frameRate = 30f,
+            bitrate = 2500000,
+            droppedFrames = 7L,
+            networkSamples = listOf(1024L, 2048L, 0L),
+            transferEvents = listOf("GET https://cdn.example/video/episode-1.mp4 range=65536+65536 received=0 bytes duration=90 ms"),
+            sessionEvents = listOf("Media3 error ERROR_CODE_IO_BAD_HTTP_STATUS"),
+        )
+
+        val report = PlaybackFailure.fromVideoError(detail, "episode-1", emptyList()).toReport()
+
+        assertTrue(report.contains("ERROR_CODE_IO_BAD_HTTP_STATUS"))
+        assertTrue(report.contains("HTTP 状态码：416"))
+        assertTrue(report.contains("Range 起始偏移：65536"))
+        assertTrue(report.contains("Content-Range: bytes */123456"))
+        assertTrue(report.contains("c2.qti.hevc.decoder"))
+        assertTrue(report.contains("累计丢帧：7"))
+        assertTrue(report.contains("received=0 bytes"))
+    }
+
+    @Test
+    fun fallbackReportExistsEvenWhenFailureHasNoMediaException() {
+        val report = PlaybackFailure.fallback("视频加载失败", "episode-2", emptyList()).toReport()
+        assertTrue(report.contains("PLAYER_FAILURE_NO_MEDIA_DIAGNOSTIC"))
+        assertTrue(report.contains("应用版本："))
+        assertTrue(report.contains("网络状态："))
+        assertTrue(report.contains("复制本报告"))
+    }
+
+    @Test
+    fun media3FailureReportNeverExportsUrlQueryCredentials() {
+        val detail = VideoFailureDetails(
+            errorCode = 2000, errorCodeName = "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+            exceptionType = "java.io.IOException",
+            exceptionMessage = "failed https://cdn.example/video.mp4?token=super-secret&signature=also-secret",
+            causeChain = emptyList(), stackTrace = emptyList(),
+            mediaUri = null, requestUri = "https://cdn.example/video.mp4",
+            requestMethod = "GET", requestPosition = 0L, requestLength = -1L,
+            httpStatus = null, httpResponseMessage = null, responseHeaders = emptyList(),
+            currentPositionMs = 0L, bufferedPositionMs = 0L, durationMs = null,
+            playbackState = "BUFFERING", playWhenReady = true, isPlaying = false, isLoading = true,
+            connectionSpeedBps = 0L, networkBytesLast20Seconds = 0L, totalNetworkBytes = 0L,
+            networkActive = false, videoCodec = "", audioCodec = "", decoderName = "",
+            decoderHardware = null, width = 0, height = 0, frameRate = 0f, bitrate = 0,
+            droppedFrames = 0L, networkSamples = emptyList(), transferEvents = emptyList(), sessionEvents = emptyList(),
+        )
+        val report = PlaybackFailure.fromVideoError(detail, "episode-3", emptyList()).toReport()
+
+        assertFalse(report.contains("super-secret"))
+        assertFalse(report.contains("also-secret"))
+        assertTrue(report.contains("<query-redacted>"))
+    }
+
 }
