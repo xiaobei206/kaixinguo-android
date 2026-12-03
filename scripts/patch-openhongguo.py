@@ -773,18 +773,49 @@ replace_once(
 	if c.profileStore == nil {
 		return ErrInvalidOptions
 	}
+
+	// Serialize the entire replacement with ordinary guest loads so no request
+	// can observe a half-cleared profile or race the new registration.
+	c.guestMu.Lock()
+	defer c.guestMu.Unlock()
+
+	previous, err := c.profileStore.Load(ctx)
+	if err != nil && !errors.Is(err, ErrProfileNotFound) {
+		return err
+	}
+	previous = cloneDeviceProfile(previous)
+
 	if err := c.profileStore.Reset(ctx); err != nil {
 		return err
 	}
-	_, err := c.ensureGuest(ctx)
-	return err
+	if _, err := c.loadOrRegisterLocked(ctx, false); err != nil {
+		// Registration or persistence failed. Restore the last known usable
+		// identity rather than leaving the app with an empty/broken profile.
+		if previous != nil {
+			if restoreErr := c.profileStore.Save(ctx, previous); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore previous anonymous profile: %w", restoreErr))
+			}
+		}
+		return err
+	}
+	return nil
 }""",
     """func (c *Client) resetDevice(ctx context.Context) error {
 	if c.profileStore == nil {
 		return ErrInvalidOptions
 	}
-	if before, err := c.profileStore.Load(ctx); err == nil && c.logger != nil {
-		c.logger.Printf("anonymous profile before reset: %s", profileDiagnostic(before))
+
+	// Serialize manual profile replacement with ordinary guest loads.
+	c.guestMu.Lock()
+	defer c.guestMu.Unlock()
+
+	previous, err := c.profileStore.Load(ctx)
+	if err != nil && !errors.Is(err, ErrProfileNotFound) {
+		return err
+	}
+	previous = cloneDeviceProfile(previous)
+	if before := profileDiagnostic(previous); c.logger != nil && before != "" {
+		c.logger.Printf("anonymous profile before reset: %s", before)
 	}
 	if err := c.profileStore.Reset(ctx); err != nil {
 		if c.logger != nil {
@@ -792,14 +823,22 @@ replace_once(
 		}
 		return err
 	}
-	after, err := c.ensureGuest(ctx)
-	if err != nil {
+	if _, err := c.loadOrRegisterLocked(ctx, false); err != nil {
 		if c.logger != nil {
 			c.logger.Printf("anonymous profile after reset: registration failed: %v", err)
 		}
+		if previous != nil {
+			if restoreErr := c.profileStore.Save(ctx, previous); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore previous anonymous profile: %w", restoreErr))
+			}
+			if c.logger != nil {
+				c.logger.Printf("anonymous profile restore succeeded: %s", profileDiagnostic(previous))
+			}
+		}
 		return err
 	}
-	if c.logger != nil {
+	after, loadErr := c.profileStore.Load(ctx)
+	if loadErr == nil && c.logger != nil {
 		c.logger.Printf("anonymous profile after reset: %s", profileDiagnostic(after))
 	}
 	return nil
