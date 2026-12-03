@@ -4,6 +4,10 @@
 
 <h1 align="center">开心果 Android</h1>
 
+<p align="center"><b>当前版本：0.4.64 · openhongguo v1.0.5</b></p>
+
+新增“我的 → 更多 → 更换匿名设备”；只更换本机匿名身份，不清除收藏、历史、播放进度和设置，注册失败时 SDK 会尝试恢复原身份。诊断信息复制功能继续保留。
+
 <p align="center">
   <b>无广告、不烧心</b><br>
   红果短剧的极简 Android 客户端，华为手机也能用
@@ -44,7 +48,7 @@
 | `kaixinguo-android-v<版本>-armeabi-v7a.apk` | 很老的 32 位手机 |
 | `kaixinguo-android-v<版本>-x86_64.apk` | 电脑上的模拟器 |
 
-每个 APK 文件名都带版本号，例如 `kaixinguo-android-v0.4.63-arm64-v8a.apk`，不会和之前版本重名。
+每个 APK 文件名都带版本号，例如 `kaixinguo-android-v0.4.64-arm64-v8a.apk`，不会和之前版本重名。
 
 需要 Android 9 或更高版本。出了新版本，下载新的 APK 直接覆盖安装，观看记录和收藏都会保留。
 
