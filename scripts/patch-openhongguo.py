@@ -869,19 +869,39 @@ func TestProfileDiagnosticIsComparableWithoutExposingIdentifiers(t *testing.T) {
 
 
 
-# Empty HTTP 2xx playback bodies are ambiguous; they are not proof that the
-# current anonymous device was rejected. Only explicit DEVICE_REJECTED errors
-# should rotate the stored anonymous profile.
+# Empty HTTP 2xx playback bodies remain ambiguous on TV and must not rotate
+# the profile. Keep explicit DEVICE_REJECTED handling and allow only the
+# observed playback business code 110001 to rotate a profile.
 replace_once(
     "sdk/reset.go",
     """func needsFreshDevice(err error, playback bool) bool {
 	if errors.Is(err, ErrDeviceRejected) {
 		return true
 	}
-	return playback && errors.Is(err, ErrAnonymousLimited)
+	if !playback {
+		return false
+	}
+	if errors.Is(err, ErrAnonymousLimited) {
+		return true
+	}
+	// Observed playback APIs can refuse an otherwise valid anonymous profile
+	// with HTTP 200 and business code 110001 ("未知异常"/"unknown error").
+	// Replaying the same request with the same iid/device_id does not clear it;
+	// a newly registered profile does. Keep this interpretation playback-only.
+	var code *CodeError
+	return errors.As(err, &code) && code.Code == 110001
 }""",
-    """func needsFreshDevice(err error, _ bool) bool {
-	return errors.Is(err, ErrDeviceRejected)
+    """func needsFreshDevice(err error, playback bool) bool {
+	if errors.Is(err, ErrDeviceRejected) {
+		return true
+	}
+	if !playback {
+		return false
+	}
+	// TV intentionally does not rotate on empty HTTP 2xx bodies; only the
+	// explicit playback business code 110001 triggers this recovery.
+	var code *CodeError
+	return errors.As(err, &code) && code.Code == 110001
 }""",
 )
 
