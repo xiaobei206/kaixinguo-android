@@ -123,7 +123,7 @@ class PlaybackFailureTest {
         assertTrue(report.contains("PLAYER_FAILURE_NO_MEDIA_DIAGNOSTIC"))
         assertTrue(report.contains("应用版本："))
         assertTrue(report.contains("网络状态："))
-        assertTrue(report.contains("复制本报告"))
+        assertTrue(report.contains("建议刷新匿名设备重试：false"))
     }
 
     @Test
