@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +73,7 @@ import com.kadaliao.kaixinguo.MainActivity
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
 import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -246,7 +248,10 @@ fun MineScreen() {
     var inboxOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
     var playbackLabOpen by remember { mutableStateOf(false) }
+    var resetConfirmOpen by remember { mutableStateOf(false) }
+    var resetInProgress by remember { mutableStateOf(false) }
     var inbox by remember { mutableStateOf(emptyList<PhoneDiagnosticReport>()) }
+    val scope = rememberCoroutineScope()
     var lastTvHandoff by remember { mutableStateOf(TvHandoffResultRecord.load(context)) }
 
     LaunchedEffect(Unit) {
@@ -297,6 +302,13 @@ fun MineScreen() {
                             menuExpanded = false
                             inbox = activity?.diagnosticInboxReports().orEmpty()
                             inboxOpen = true
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("更换匿名设备") },
+                        onClick = {
+                            menuExpanded = false
+                            resetConfirmOpen = true
                         },
                     )
                     DropdownMenuItem(
@@ -374,6 +386,42 @@ fun MineScreen() {
 
     if (playbackLabOpen) {
         PlaybackLabDialog(model, onDismiss = { playbackLabOpen = false })
+    }
+
+    if (resetConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!resetInProgress) resetConfirmOpen = false },
+            title = { Text("更换匿名设备") },
+            text = {
+                Text(
+                    "将丢弃当前匿名身份并重新注册。不会删除收藏、观看历史、播放进度、缓存或应用设置。若网络或注册失败，SDK 会尝试恢复原身份。新身份不保证一定能解决上游播放问题。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !resetInProgress,
+                    onClick = {
+                        if (!resetInProgress) {
+                            scope.launch {
+                                resetInProgress = true
+                                val result = runCatching { model.catalog.resetDevice() }
+                                com.kadaliao.kaixinguo.model.SdkDiagnostics.recordManualReset(result.isSuccess)
+                                resetInProgress = false
+                                resetConfirmOpen = false
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (result.isSuccess) "匿名设备更换成功" else "更换失败，原身份已保留：" + (result.exceptionOrNull()?.message ?: "未知错误"),
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                    },
+                ) { Text(if (resetInProgress) "正在更换…" else "确认更换") }
+            },
+            dismissButton = {
+                TextButton(enabled = !resetInProgress, onClick = { resetConfirmOpen = false }) { Text("取消") }
+            },
+        )
     }
 
     if (aboutOpen) {
