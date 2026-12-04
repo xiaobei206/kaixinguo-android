@@ -796,7 +796,9 @@ replace_once(
 								c.logger.Printf("playback legacy fallback failed: %v", legacyErr)
 							}
 							if ctxErr := ctx.Err(); ctxErr != nil {""",
-)replace_once(
+)
+
+replace_once(
     "sdk/reset.go",
     """func (c *Client) resetDevice(ctx context.Context) error {
 	if c.profileStore == nil {
