@@ -72,6 +72,9 @@ replace_once(
 	}
 	// Preserve the CLI's established user-facing wording. Structured server
 	// details are carried separately through the Android binding.
+	if protocol.AuthCode(e.Code, e.Message) {
+		return "openhongguo: authentication required (auth_required)"
+	}
 	switch e.HTTPStatus {
 	case 401, 403:
 		return "openhongguo: authentication required (auth_required)"
