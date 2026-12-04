@@ -37,7 +37,8 @@ replace_once(
     """type APIError struct {
 	// HTTPStatus 是响应状态码。
 	HTTPStatus int
-	// Code 是失败所带的服务端错误码；若只是普通 HTTP 失败，客户端将其留空。
+	// Code 是规范化的失败分类码（如 auth_required / rate_limited）；
+	// 未分类的 HTTP 状态失败会将其留空。
 	Code    string
 	Message string
 }""",
@@ -94,7 +95,8 @@ replace_once(
 	Message string
 	// Kind 是该业务码对返回它的接口而言的含义。
 	Kind protocol.ErrorKind
-	// HTTPStatus 和 Path 描述失败的请求；客户端目前尚未填充它们。
+	// HTTPStatus 是服务端响应状态码。Path 预留给调用方描述出错的端点；
+	// 当前客户端不会在这里填充 Path。
 	HTTPStatus int
 	Path       string
 }""",
@@ -184,9 +186,9 @@ func readAnonymous(resp *Response) ([]byte, error) {
 	}
 	switch resp.StatusCode {
 	case 401, 403:
-		return nil, ErrAuthenticationRequired
+		return nil, &APIError{HTTPStatus: resp.StatusCode, Code: "auth_required", Message: "HTTP request failed"}
 	case 429:
-		return nil, ErrRateLimited
+		return nil, &APIError{HTTPStatus: resp.StatusCode, Code: "rate_limited", Message: "HTTP request failed"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, &APIError{HTTPStatus: resp.StatusCode, Message: "HTTP request failed"}
@@ -202,17 +204,17 @@ func readAnonymous(resp *Response) ([]byte, error) {
 		n, convErr := strconv.Atoi(code)
 		if convErr != nil {
 			if protocol.AuthCode(code, message) {
-				return nil, ErrAuthenticationRequired
+				return nil, &APIError{HTTPStatus: resp.StatusCode, Code: "auth_required", Message: "HTTP request failed"}
 			}
-			return nil, &CodeError{Message: message, Kind: protocol.Classify(0, message)}
+			return nil, &CodeError{Message: message, Kind: protocol.Classify(0, message), HTTPStatus: resp.StatusCode}
 		}
 		kind := protocol.Classify(n, message)
 		return nil, &CodeError{
-			Code: n, Name: protocol.CodeName(n), Message: message, Kind: kind,
+			Code: n, Name: protocol.CodeName(n), Message: message, Kind: kind, HTTPStatus: resp.StatusCode,
 		}
 	}
 	if status := protocol.BaseStatus(body); protocol.DeviceRejected(status) {
-		return nil, &CodeError{Code: status, Name: "DEVICE_REJECTED", Kind: protocol.KindDeviceRejected}
+		return nil, &CodeError{Code: status, Name: "DEVICE_REJECTED", Kind: protocol.KindDeviceRejected, HTTPStatus: resp.StatusCode}
 	}
 	return body, nil
 }""",
@@ -738,19 +740,7 @@ replace_once(
 		if ctxErr := ctx.Err(); ctxErr != nil {""",
 )
 
-replace_once(
-    "sdk/media.go",
-    """				multiErr := err
-				tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)""",
-    """				multiErr := err
-				if c.logger != nil {
-					c.logger.Printf("playback video_tab fallback after multi-model failure: %v", multiErr)
-				}
-				tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID)
-				if tabErr != nil && c.logger != nil {
-					c.logger.Printf("playback video_tab fallback failed: %v", tabErr)
-				}""",
-)
+
 
 replace_once(
     "sdk/media.go",
