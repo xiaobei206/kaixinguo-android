@@ -74,7 +74,7 @@ replace_once(
 	// details are carried separately through the Android binding.
 	switch e.HTTPStatus {
 	case 401, 403:
-		return "openhongguo: authentication required"
+		return "openhongguo: authentication required (auth_required)"
 	case 429:
 		return "openhongguo: rate limited"
 	}
@@ -251,9 +251,16 @@ func requestPath(rawURL string) string {
 	return u.Host + path
 }
 
-func readAnonymous(resp *Response, method, rawURL string) ([]byte, error) {
+func readAnonymous(resp *Response, request ...string) ([]byte, error) {
 	if resp == nil {
 		return nil, fmt.Errorf("%w: nil response", ErrTransport)
+	}
+	method, rawURL := "GET", "https://example.invalid/"
+	if len(request) > 0 {
+		method = request[0]
+	}
+	if len(request) > 1 {
+		rawURL = request[1]
 	}
 	body, err := decodeBody(resp)
 	if err != nil {
