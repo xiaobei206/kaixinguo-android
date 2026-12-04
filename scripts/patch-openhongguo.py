@@ -706,11 +706,33 @@ replace_once(
 		if err := ctx.Err(); err != nil {""",
     """		c.ensurePlaybackDeviceActivated(ctx, p)
 		if c.logger != nil {
-			c.logger.Printf("playback profile: %s", profileDiagnostic(p))
+			c.logger.Printf("catalog profile: %s", profileDiagnostic(p))
 		}
 		if err := ctx.Err(); err != nil {""",
 )
 
+
+replace_once(
+    "sdk/media.go",
+    """			p = refreshed
+			miniGeneration = generation""",
+    """			p = refreshed
+			if c.logger != nil {
+				c.logger.Printf("active playback profile refreshed: %s", profileDiagnostic(p))
+			}
+			miniGeneration = generation""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """		p = playbackProfile
+		refreshMiniReelRoute := func(route string, call func() (*model.Playback, error)) (*model.Playback, error) {""",
+    """		p = playbackProfile
+		if c.logger != nil {
+			c.logger.Printf("active playback profile: %s", profileDiagnostic(p))
+		}
+		refreshMiniReelRoute := func(route string, call func() (*model.Playback, error)) (*model.Playback, error) {""",
+)
 replace_if_present_once(
     "sdk/media.go",
     """	for attempt := 0; attempt < 2; attempt++ {
@@ -762,20 +784,19 @@ replace_once(
 
 replace_once(
     "sdk/media.go",
-    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
-				if ctxErr := ctx.Err(); ctxErr != nil {""",
-    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				if c.logger != nil {
-					c.logger.Printf("playback legacy fallback attempt")
-				}
-				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
-				if legacyErr != nil && c.logger != nil {
-					c.logger.Printf("playback legacy fallback failed: %v", legacyErr)
-				}
-				if ctxErr := ctx.Err(); ctxErr != nil {""",
-)
-replace_once(
+    """							query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+							raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+							if ctxErr := ctx.Err(); ctxErr != nil {""",
+    """							query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+							if c.logger != nil {
+								c.logger.Printf("playback legacy fallback attempt")
+							}
+							raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+							if legacyErr != nil && c.logger != nil {
+								c.logger.Printf("playback legacy fallback failed: %v", legacyErr)
+							}
+							if ctxErr := ctx.Err(); ctxErr != nil {""",
+)replace_once(
     "sdk/reset.go",
     """func (c *Client) resetDevice(ctx context.Context) error {
 	if c.profileStore == nil {
@@ -806,6 +827,8 @@ replace_once(
 		}
 		return err
 	}
+	// The independent playback identity may have been rejected too; do not reuse it after rotating the catalog profile.
+	c.invalidateMiniReelIdentity()
 	return nil
 }""",
     """func (c *Client) resetDevice(ctx context.Context) error {
@@ -845,6 +868,7 @@ replace_once(
 		}
 		return err
 	}
+	c.invalidateMiniReelIdentity()
 	after, loadErr := c.profileStore.Load(ctx)
 	if loadErr == nil && c.logger != nil {
 		c.logger.Printf("anonymous profile after reset: %s", profileDiagnostic(after))
@@ -852,7 +876,6 @@ replace_once(
 	return nil
 }""",
 )
-
 
 
 

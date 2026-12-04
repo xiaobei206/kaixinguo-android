@@ -4,9 +4,9 @@
 
 <h1 align="center">开心果 Android</h1>
 
-<p align="center"><b>当前版本：0.4.64 · openhongguo v1.0.5</b></p>
+<p align="center"><b>当前版本：0.4.66 · openhongguo v1.0.7</b></p>
 
-新增“我的 → 更多 → 更换匿名设备”；只更换本机匿名身份，不清除收藏、历史、播放进度和设置，注册失败时 SDK 会尝试恢复原身份。诊断信息复制功能继续保留。
+本版接入独立 MiniReel 播放身份与 Dynamic 播放路线；诊断信息同时记录脱敏后的片库身份和实际播放身份指纹。保留匿名设备手动更换、完整播放诊断和本地数据。
 
 <p align="center">
   <b>无广告、不烧心</b><br>
