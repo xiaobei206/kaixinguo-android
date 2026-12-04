@@ -308,6 +308,14 @@ func readAnonymous(resp *Response, request ...string) ([]byte, error) {
 	}
 	if hasBusinessCode && rawCode != "0" {
 		n, convErr := strconv.Atoi(rawCode)
+		if convErr != nil && protocol.AuthCode(rawCode, serverMessage) {
+			return nil, &APIError{
+				HTTPStatus: status, Code: rawCode, Name: serverName, Message: serverMessage,
+				Method: meta.method, Path: meta.path, ResponseBytes: meta.responseBytes,
+				DecodedResponseBytes: meta.decodedResponseBytes, ContentType: meta.contentType,
+				ContentEncoding: meta.contentEncoding,
+			}
+		}
 		kind := protocol.Classify(n, serverMessage)
 		if protocol.AuthCode(rawCode, serverMessage) {
 			kind = protocol.KindAuth
