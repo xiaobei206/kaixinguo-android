@@ -4,9 +4,9 @@
 
 <h1 align="center">开心果 Android</h1>
 
-<p align="center"><b>当前版本：0.4.66 · openhongguo v1.0.7</b></p>
+<p align="center"><b>当前版本：0.4.67 · openhongguo v1.0.8</b></p>
 
-本版接入独立 MiniReel 播放身份与 Dynamic 播放路线；诊断信息同时记录脱敏后的片库身份和实际播放身份指纹。保留匿名设备手动更换、完整播放诊断和本地数据。
+本版同步 openhongguo v1.0.8 的 HEVC VPS/DPB 感知 level 修复，并保留独立 MiniReel 播放身份与 Dynamic 播放路线；诊断信息记录脱敏后的片库身份和实际播放身份指纹。保留匿名设备手动更换、完整播放诊断和本地数据。
 
 <p align="center">
   <b>无广告、不烧心</b><br>

@@ -1,3 +1,15 @@
+## [0.4.67] - 2026-12-07
+
+### openhongguo v1.0.8：HEVC VPS/DPB 兼容性修复
+- 官方 APK 构建切换到自有 openhongguo v1.0.8，构建时校验实际 tag 对应的源码 SHA，并将 SDK 基线写入 Release 说明。
+- 同步 HEVC level 归一化修复：根据 VPS 声明的 decoded-picture-buffer（DPB）容量选择合适 level，避免 1080p 等需要较多参考帧的流被错误降级到不满足 DPB 要求的 level。
+- 修正发布构建使用的开心果诊断补丁脚本调用分隔符，确保最新 SDK 的诊断扩展能被完整应用；继续保留脱敏请求诊断、播放身份恢复与既有播放路线。
+- 不改变 applicationId、固定签名、收藏、观看历史、播放进度或本地数据。
+
+### 验证边界
+- 发布 CI 必须通过 openhongguo Go 测试、mobile-core 测试、Android 单元测试、四种 ABI APK 构建和固定签名证书一致性校验。
+- 自动化通过不等于所有 HEVC 编码、原先失败分集均已在真实手机完成播放验收；发布后仍应在目标设备复测对应内容。
+
 ## [0.4.66] - 2026-12-04
 
 ### openhongguo v1.0.7：独立播放身份与 Dynamic 路线
