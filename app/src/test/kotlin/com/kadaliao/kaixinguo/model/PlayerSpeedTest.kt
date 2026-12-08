@@ -24,4 +24,14 @@ class PlayerSpeedTest {
         assertEquals(5f, Player.snapSpeed(5.8f), 0.0001f)
         assertEquals(44, Player.SPEED_SLIDER_STEPS)
     }
+
+    @Test
+    fun speedTextHidesBinaryFloatArtifacts() {
+        assertEquals("0.9", Player.speedText(0.90000004f))
+        assertEquals("0.7", Player.speedText(0.69999999f))
+        assertEquals("0.75", Player.speedText(0.75f))
+        assertEquals("1.25", Player.speedText(1.25f))
+        assertEquals("2.6", Player.speedText(Player.snapSpeed(2.64f)))
+        assertEquals("5", Player.speedText(5f))
+    }
 }

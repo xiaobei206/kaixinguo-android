@@ -1224,8 +1224,8 @@ private fun RotateButton(rotation: Rotation, landscape: Boolean) {
     }
 }
 
-/** A speed as the player writes it: 1.25, 2. */
-private fun rateText(r: Float): String = if (r == r.toInt().toFloat()) "${r.toInt()}" else "$r"
+/** Keep speed labels decimal-clean even when the underlying Float is not exact. */
+private fun rateText(r: Float): String = Player.speedText(r)
 
 /** What going back from double speed says: to the speed the viewer chose. */
 private fun restoring(rate: Float): String = if (rate == 1f) "恢复正常速度" else "恢复 ${rateText(rate)} 倍速"
@@ -1246,7 +1246,14 @@ private fun SpeedMenu(hud: PlayerHud) {
         ) {
             Icon(Icons.Filled.Speed, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(4.dp))
-            Text(if (player.speed == 1f) "倍速" else "${rateText(player.speed)}x", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (player.speed == 1f) "倍速" else "${rateText(player.speed)}x",
+                modifier = Modifier.width(44.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
         }
         DropdownMenu(expanded = open, onDismissRequest = { close() }) {
             SpeedItems(player) { close() }
@@ -1269,8 +1276,10 @@ private fun SpeedItems(player: Player, done: () -> Unit) {
             Text(
                 "${rateText(player.speed)}×",
                 color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.width(52.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.End,
             )
         }
         Slider(

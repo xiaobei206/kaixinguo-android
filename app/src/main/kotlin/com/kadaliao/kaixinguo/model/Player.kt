@@ -137,11 +137,27 @@ class Player internal constructor(
         const val SPEED_STEP = 0.1f
         const val SPEED_SLIDER_STEPS = 44
 
-        /** Round slider positions to stable tenths before passing them to ExoPlayer. */
+        /** Round slider positions to integer tenths before converting back to ExoPlayer's Float. */
         fun snapSpeed(value: Float): Float {
             val bounded = value.coerceIn(SPEED_MIN, SPEED_MAX)
-            return ((bounded / SPEED_STEP).roundToInt() * SPEED_STEP)
-                .coerceIn(SPEED_MIN, SPEED_MAX)
+            val tenths = (bounded * 10f).roundToInt()
+            return (tenths.toFloat() / 10f).coerceIn(SPEED_MIN, SPEED_MAX)
+        }
+
+        /**
+         * Stable display text for a Float playback rate.
+         * Format via scaled integers so binary Float tails such as 0.90000004
+         * never leak into labels or change their measured width.
+         */
+        fun speedText(value: Float): String {
+            val hundredths = (value.coerceIn(SPEED_MIN, SPEED_MAX) * 100f).roundToInt()
+            val whole = hundredths / 100
+            val fraction = hundredths % 100
+            return when {
+                fraction == 0 -> whole.toString()
+                fraction % 10 == 0 -> "$whole.${fraction / 10}"
+                else -> "$whole.${fraction.toString().padStart(2, '0')}"
+            }
         }
 
         /** The speed a press and hold on the video plays at. */
