@@ -15,4 +15,13 @@ class PlayerSpeedTest {
         assertEquals(Player.speeds.size, Player.speeds.distinct().size)
         assertEquals(Player.speeds, Player.speeds.sorted())
     }
+    
+    @Test
+    fun fineSpeedSnapsToTenthsAndStaysWithinTheSliderRange() {
+        assertEquals(2.6f, Player.snapSpeed(2.64f), 0.0001f)
+        assertEquals(2.7f, Player.snapSpeed(2.66f), 0.0001f)
+        assertEquals(0.5f, Player.snapSpeed(0.1f), 0.0001f)
+        assertEquals(5f, Player.snapSpeed(5.8f), 0.0001f)
+        assertEquals(44, Player.SPEED_SLIDER_STEPS)
+    }
 }

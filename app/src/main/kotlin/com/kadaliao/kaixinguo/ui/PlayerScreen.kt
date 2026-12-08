@@ -114,6 +114,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -1255,10 +1256,70 @@ private fun SpeedMenu(hud: PlayerHud) {
 
 @Composable
 private fun SpeedItems(player: Player, done: () -> Unit) {
-    for (s in Player.speeds.reversed()) {
-        Choice(if (s == 1f) "1x 正常" else "${rateText(s)}x", player.speed == s) {
-            player.chooseSpeed(s)
-            done()
+    Column(
+        modifier = Modifier.width(244.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("倍速", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${rateText(player.speed)}×",
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Slider(
+            value = player.speed.coerceIn(Player.SPEED_MIN, Player.SPEED_MAX),
+            onValueChange = { player.chooseSpeed(Player.snapSpeed(it)) },
+            valueRange = Player.SPEED_MIN..Player.SPEED_MAX,
+            steps = Player.SPEED_SLIDER_STEPS,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("0.5×", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            Text("5.0×", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+        for (speedRow in Player.speeds.chunked(3)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (speed in speedRow) {
+                    val selected = player.speed == speed
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            )
+                            .clickable {
+                                player.chooseSpeed(speed)
+                                done()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${rateText(speed)}×",
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    }
+                }
+                repeat(3 - speedRow.size) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
 }

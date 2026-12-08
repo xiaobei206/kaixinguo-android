@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runInterruptible
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.roundToInt
 
 /** What the video is doing, as the player hears it. */
 enum class TimeControl { PAUSED, WAITING, PLAYING }
@@ -127,8 +128,21 @@ class Player internal constructor(
     private val streams: Streams,
 ) {
     companion object {
-        /** The speeds the speed menu offers. */
+        /** The speeds shown as one-tap shortcuts in the compact speed menu. */
         val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f, 4f, 5f)
+
+        /** Fine-speed slider range and its 0.1x increment (44 interior slider steps). */
+        const val SPEED_MIN = 0.5f
+        const val SPEED_MAX = 5f
+        const val SPEED_STEP = 0.1f
+        const val SPEED_SLIDER_STEPS = 44
+
+        /** Round slider positions to stable tenths before passing them to ExoPlayer. */
+        fun snapSpeed(value: Float): Float {
+            val bounded = value.coerceIn(SPEED_MIN, SPEED_MAX)
+            return ((bounded / SPEED_STEP).roundToInt() * SPEED_STEP)
+                .coerceIn(SPEED_MIN, SPEED_MAX)
+        }
 
         /** The speed a press and hold on the video plays at. */
         const val DOUBLE_RATE = 2f
