@@ -173,12 +173,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 .flatMap { key -> cache.getCachedSpans(key).toList() }
                 .sortedWith(compareBy<CacheSpan> { it.lastTouchTimestamp }.thenBy { it.key }.thenBy { it.position })
         }.getOrElse { return }
-        // Each span in the snapshot is attempted at most once; locked spans cannot spin forever.
-        for (span in candidates) {
-            if (space <= limitBytes) break
-            val before = space
-            runCatching { cache.removeSpan(span) }
-            space = runCatching { cache.cacheSpace }.getOrDefault(before)
+        trimSpanSnapshot(candidates, space, limitBytes) { span ->
+            cache.removeSpan(span)
+            cache.cacheSpace
         }
     }
 
@@ -538,4 +535,24 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             leastRecentlyUsed.addAll(skipped)
         }
     }
+}
+
+
+/**
+ * Applies removals to a finite snapshot. A span that is locked, stale, or otherwise
+ * cannot be removed is attempted once and cannot trap the cache trimmer in a spin loop.
+ */
+internal fun <T> trimSpanSnapshot(
+    candidates: List<T>,
+    currentBytes: Long,
+    limitBytes: Long,
+    removeAndMeasure: (T) -> Long,
+): Long {
+    var remaining = currentBytes
+    for (candidate in candidates) {
+        if (remaining <= limitBytes) break
+        val before = remaining
+        remaining = runCatching { removeAndMeasure(candidate) }.getOrDefault(before)
+    }
+    return remaining
 }
