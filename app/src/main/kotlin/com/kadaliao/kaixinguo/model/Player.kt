@@ -844,10 +844,8 @@ class Player internal constructor(
 
                 val prepared = mutableListOf<Int>()
                 var bodyPrefetchedCount = 0
-                val totalDepth = maxOf(
-                    config.resourceDepth,
-                    if (config.mediaPrefetchEnabled) config.mediaPrefetchDepth else 0,
-                )
+                val totalDepth = config.resourceDepth +
+                    if (config.mediaPrefetchEnabled) config.mediaPrefetchDepth else 0
                 for (offset in 1..totalDepth) {
                     if (!prewarmStillValid(sp, currentNumber, currentGen)) break
                     val nextNumber = currentNumber + offset
@@ -886,7 +884,7 @@ class Player internal constructor(
                         val uri = streams.register(sources, key, cacheId)
                         runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
 
-                        if (config.mediaPrefetchEnabled && offset <= config.mediaPrefetchDepth &&
+                        if (config.mediaPrefetchEnabled &&
                             streams.shouldPrefetchMediaBody() && prewarmStillValid(sp, currentNumber, currentGen)
                         ) {
                             prewarmStatus = "正在预取第 $nextNumber 集媒体正文"
