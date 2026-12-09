@@ -4,9 +4,9 @@
 
 <h1 align="center">开心果 Android</h1>
 
-<p align="center"><b>当前版本：0.4.71 · openhongguo v1.0.8</b></p>
+<p align="center"><b>当前版本：0.4.72 · openhongguo v1.0.8</b></p>
 
-本版恢复播放失败页的手动匿名身份更新入口，并在精简播放诊断中补充播放器类型、视频内存缓存集数和占用。
+本版加入移动数据 / Wi-Fi 双配置缓存策略：Wi-Fi 可继续预缓存后续 30 集，移动数据默认保留最近 2 集回看缓存；独立 RAM 上限与磁盘 LRU 上限仍然生效。
 
 <p align="center">
   <b>无广告、不烧心</b><br>
