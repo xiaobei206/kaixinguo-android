@@ -37,7 +37,10 @@ class StreamRegistry(
             .joinToString("") { "%02x".format(it) }
         val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
-            streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
+            val current = streams[uri]
+            if (current == null || !current.canReuse(sources, key)) {
+                streams[uri] = StreamSource(sources.toList(), key?.copyOf(), http, mediaCache, uri)
+            }
             // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
             while (streams.size > 64) {
                 val oldest = streams.keys.first()
@@ -80,6 +83,16 @@ class StreamSource(
     private val cacheKey: String,
 ) {
     class File(val size: Long, val layout: Layout?)
+
+    @Synchronized
+    fun canReuse(nextSources: List<String>, nextKey: ByteArray?): Boolean {
+        if (failure != null || sources != nextSources) return false
+        return when {
+            key == null -> nextKey == null
+            nextKey == null -> false
+            else -> key.contentEquals(nextKey)
+        }
+    }
 
     @Volatile var good = 0
     private var file: File? = null
