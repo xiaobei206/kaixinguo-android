@@ -120,7 +120,7 @@ data class PlaybackLabConfig(
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 3)
+        .put("schemaVersion", 4)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
