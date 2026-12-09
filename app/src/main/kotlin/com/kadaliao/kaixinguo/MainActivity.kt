@@ -385,8 +385,21 @@ class MainActivity : ComponentActivity() {
             val thisJob = coroutineContext[Job]
             try {
                 val apk = withContext(Dispatchers.IO) {
-                    AppUpdater.findVerifiedCachedApk(this@MainActivity, info)
-                        ?: AppUpdater.download(this@MainActivity, info) { }
+                    val cached = AppUpdater.findVerifiedCachedApk(this@MainActivity, info)
+                    if (cached != null) {
+                        cached
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            updateState = UpdateUiState.Downloading(info, 0)
+                        }
+                        AppUpdater.download(this@MainActivity, info) { progress ->
+                            runOnUiThread {
+                                if (updateState is UpdateUiState.Downloading) {
+                                    updateState = UpdateUiState.Downloading(info, progress)
+                                }
+                            }
+                        }
+                    }
                 }
                 val uri = FileProvider.getUriForFile(
                     this@MainActivity,
@@ -404,6 +417,7 @@ class MainActivity : ComponentActivity() {
                         "version=${info.versionName}, apk=${apk.name}, bytes=${apk.length()}",
                 )
                 startActivity(intent)
+                updateState = null
             } catch (e: CancellationException) {
                 throw e
             } catch (error: Exception) {
