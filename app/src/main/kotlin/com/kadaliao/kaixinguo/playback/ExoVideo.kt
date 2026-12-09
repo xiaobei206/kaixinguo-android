@@ -14,6 +14,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -103,36 +104,22 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
 
     private fun failureDetails(error: PlaybackException): VideoFailureDetails {
         val causes = generateSequence(error as Throwable) { it.cause }.take(8).toList()
-        val responseException = causes.firstOrNull { reflectedInt(it, "responseCode") != null }
-        val dataSpec = causes.firstNotNullOfOrNull { reflectedValue(it, "dataSpec") }
-        val uriValue = dataSpec?.let { reflectedValue(it, "uri")?.toString() }
-            ?: causes.firstNotNullOfOrNull { reflectedValue(it, "uri")?.toString() }
-        val requestUri = uriValue?.let(::safeMediaUri)
-        val methodValue = dataSpec?.let { reflectedValue(it, "httpMethod") as? Number }?.toInt()
-        val method = when (methodValue) {
-            1 -> "GET"
-            2 -> "POST"
-            3 -> "HEAD"
-            else -> dataSpec?.let { reflectedValue(it, "httpMethodString")?.toString() } ?: "未知"
+        val responseException = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+        val dataSpec = causes.firstNotNullOfOrNull {
+            (it as? HttpDataSource.HttpDataSourceException)?.dataSpec
         }
+        val requestUri = dataSpec?.uri?.toString()?.let(::safeMediaUri)
+        val method = dataSpec?.httpMethodString ?: "未知"
         val statusFromMessage = Regex("""(?i)(?:response code|HTTP)[: ]+([0-9]{3})""")
             .find(causes.joinToString(" ") { it.message.orEmpty() })?.groupValues?.get(1)?.toIntOrNull()
-        val httpStatus = responseException?.let { reflectedInt(it, "responseCode") } ?: statusFromMessage
-        val headers = responseException?.let { reflectedValue(it, "headerFields") as? Map<*, *> }.orEmpty()
+        val httpStatus = responseException?.responseCode ?: statusFromMessage
         val allowedHeaders = setOf(
             "content-type", "content-length", "content-range", "accept-ranges", "content-encoding",
             "server", "age", "via", "x-cache", "date", "retry-after", "cf-ray", "x-request-id", "x-tt-logid",
         )
-        val safeHeaders = headers.entries.flatMap { (key, value) ->
-            val name = key?.toString()?.trim().orEmpty()
-            if (name.lowercase() !in allowedHeaders) emptyList()
-            else {
-                val values = when (value) {
-                    is Iterable<*> -> value.mapNotNull { it?.toString() }
-                    else -> listOfNotNull(value?.toString())
-                }
-                values.map { name + ": " + sanitizeDiagnosticText(it) }
-            }
+        val safeHeaders = responseException?.headerFields.orEmpty().entries.flatMap { (name, values) ->
+            if (name.trim().lowercase() !in allowedHeaders) emptyList()
+            else values.map { name + ": " + sanitizeDiagnosticText(it) }
         }.take(24)
         val snapshot = PlaybackDiagnostics.snapshot()
         val duration = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
@@ -147,10 +134,10 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
             mediaUri = currentItemUri?.let(::safeMediaUri),
             requestUri = requestUri,
             requestMethod = method.takeIf { requestUri != null },
-            requestPosition = dataSpec?.let { (reflectedValue(it, "position") as? Number)?.toLong() },
-            requestLength = dataSpec?.let { (reflectedValue(it, "length") as? Number)?.toLong() },
+            requestPosition = dataSpec?.position,
+            requestLength = dataSpec?.length,
             httpStatus = httpStatus,
-            httpResponseMessage = responseException?.let { reflectedValue(it, "responseMessage")?.toString() }?.let(::sanitizeDiagnosticText),
+            httpResponseMessage = responseException?.responseMessage?.let(::sanitizeDiagnosticText),
             responseHeaders = safeHeaders,
             currentPositionMs = exo.currentPosition.coerceAtLeast(0L),
             bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L),
@@ -177,15 +164,6 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
             sessionEvents = snapshot.sessionEvents,
         )
     }
-
-    private fun reflectedValue(target: Any, name: String): Any? = runCatching {
-        val suffix = name.replaceFirstChar { it.uppercase() }
-        target.javaClass.methods.firstOrNull { it.name == "get" + suffix && it.parameterCount == 0 }?.invoke(target)
-            ?: target.javaClass.fields.firstOrNull { it.name == name }?.get(target)
-    }.getOrNull()
-
-    private fun reflectedInt(target: Any, name: String): Int? =
-        (reflectedValue(target, name) as? Number)?.toInt()
 
     private fun safeMediaUri(raw: String): String = runCatching {
         val uri = Uri.parse(raw)

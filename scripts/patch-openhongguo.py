@@ -20,6 +20,15 @@ def replace_once(path: str, old: str, new: str) -> None:
         raise SystemExit(f"{path}: expected exactly one patch target, found {count}")
     file.write_text(source.replace(old, new, 1), encoding="utf-8")
 
+def write_once(path: str, content: str) -> None:
+    file = ROOT / path
+    if file.exists():
+        if file.read_text(encoding="utf-8") != content:
+            raise SystemExit(f"{path}: refusing to overwrite unexpected existing test file")
+        return
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+
 def replace_if_present_once(path: str, old: str, new: str) -> None:
     """Apply a fixture-only compatibility tweak when older SDK text still exists."""
     file = ROOT / path
@@ -265,12 +274,20 @@ func readAnonymous(resp *Response, request ...string) ([]byte, error) {
 	if len(request) > 1 {
 		rawURL = request[1]
 	}
+	status := resp.StatusCode
 	body, err := decodeBody(resp)
 	if err != nil {
+		// A malformed/truncated compressed error body must not hide HTTP classification.
+		if status < 200 || status >= 300 {
+			return nil, &APIError{
+				HTTPStatus: status, Message: "HTTP request failed",
+				Method: method, Path: requestPath(rawURL), ResponseBytes: len(resp.Body),
+				ContentType: responseHeader(resp, "Content-Type"),
+				ContentEncoding: responseHeader(resp, "Content-Encoding"),
+			}
+		}
 		return nil, err
 	}
-
-	status := resp.StatusCode
 	rawCode, serverMessage, hasBusinessCode := protocol.BusinessCode(body)
 	serverName := ""
 	if n, convErr := strconv.Atoi(rawCode); convErr == nil {
@@ -1063,7 +1080,47 @@ replace_if_present_once(
     """"series_title":"Fixture Lantern Court","series_cover":"https://media.invalid/search-cover.jpg"}""",
 )
 
+write_once("sdk/anonymous_decode_test.go", r'''package sdk
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestMalformedCompressedErrorBodyPreservesHTTPStatus(t *testing.T) {
+	response := &Response{
+		StatusCode: 429,
+		Headers: map[string]string{
+			"Content-Type": "application/json",
+			"Content-Encoding": "gzip",
+		},
+		Body: []byte("not-a-valid-gzip-stream"),
+	}
+	_, err := readAnonymous(response, "GET", "https://api.example.test/v1/play?token=private")
+	if err == nil {
+		t.Fatal("expected malformed error body to return an HTTP error")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error type = %T, want *APIError: %v", err, err)
+	}
+	if apiErr.HTTPStatus != 429 {
+		t.Fatalf("HTTP status = %d, want 429", apiErr.HTTPStatus)
+	}
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("error = %v, want ErrRateLimited classification", err)
+	}
+	if apiErr.Method != "GET" || apiErr.Path != "api.example.test/v1/play" {
+		t.Fatalf("request metadata leaked or changed: method=%q path=%q", apiErr.Method, apiErr.Path)
+	}
+	if apiErr.ResponseBytes != len(response.Body) {
+		t.Fatalf("response bytes = %d, want %d", apiErr.ResponseBytes, len(response.Body))
+	}
+}
+''')
+
 for path in (
+    "sdk/anonymous_decode_test.go",
     "sdk/errors.go",
     "sdk/device.go",
     "sdk/client.go",

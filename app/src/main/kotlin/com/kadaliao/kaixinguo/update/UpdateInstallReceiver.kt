@@ -18,7 +18,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             "android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON",
         ).orEmpty()
         Log.i(
-            "HongguoQuGuangUpdater",
+            "KaixinguoUpdater",
             "PackageInstaller callback: manufacturer=${Build.MANUFACTURER}, model=${Build.MODEL}, " +
                 "sdk=${Build.VERSION.SDK_INT}, sessionId=$sessionId, status=$status, " +
                 "message=$message, otherPackage=$otherPackage, " +
@@ -37,7 +37,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 if (confirmation != null) {
                     AppUpdater.saveInstallConfirmation(context, sessionId, confirmation)
                     Log.i(
-                        "HongguoQuGuangUpdater",
+                        "KaixinguoUpdater",
                         "PackageInstaller is waiting for explicit user confirmation; " +
                             "stored intent for foreground Activity launch, sessionId=$sessionId " +
                             "manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} sdk=${Build.VERSION.SDK_INT}",
@@ -45,7 +45,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     AppUpdater.recordInstallStatus(context, sessionId, status, message)
                     Toast.makeText(context, "安装包已准备好，请返回更新窗口点击「继续安装」", Toast.LENGTH_LONG).show()
                 } else {
-                    Log.w("HongguoQuGuangUpdater", "Install confirmation status had no Intent")
+                    Log.w("KaixinguoUpdater", "Install confirmation status had no Intent")
                     AppUpdater.recordInstallStatus(
                         context,
                         sessionId,
@@ -57,13 +57,13 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 AppUpdater.recordInstallStatus(context, sessionId, status, message)
-                Log.i("HongguoQuGuangUpdater", "Package update completed")
-                Toast.makeText(context, "红果去广已更新", Toast.LENGTH_LONG).show()
+                Log.i("KaixinguoUpdater", "Package update completed")
+                Toast.makeText(context, "开心果已更新", Toast.LENGTH_LONG).show()
             }
             else -> {
                 AppUpdater.recordInstallStatus(context, sessionId, status, detailMessage)
                 Log.w(
-                    "HongguoQuGuangUpdater",
+                    "KaixinguoUpdater",
                     "Package update failed: status=$status message=$message details=$detailMessage sessionId=$sessionId",
                 )
                 Toast.makeText(

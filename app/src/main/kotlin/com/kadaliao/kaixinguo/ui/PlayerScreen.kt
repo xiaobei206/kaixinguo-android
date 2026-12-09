@@ -1043,7 +1043,10 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, sear
                     )
                 }
             }
-            TvHandoffButton(model = LocalModel.current)
+            TvHandoffButton(
+                model = LocalModel.current,
+                onDialogVisibilityChanged = { visible -> hud.controlsPinned = visible },
+            )
             MoreMenu(hud)
         }
         if (showFullscreenClock) {

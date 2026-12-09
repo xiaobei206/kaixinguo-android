@@ -293,16 +293,14 @@ class MainActivity : ComponentActivity() {
                 throw e
             } catch (e: Exception) {
                 Log.w("KaixinguoUpdater", "Update check failed (manual=$showFeedback)", e)
-                val message = e.message?.take(100).orEmpty()
-                Toast.makeText(
-                    this@MainActivity,
-                    if (showFeedback) {
-                        if (message.isBlank()) "检查更新失败，请检查网络" else "检查更新失败：$message"
-                    } else {
-                        if (message.isBlank()) "自动检查更新失败，请检查网络" else "自动检查更新失败：$message"
-                    },
-                    Toast.LENGTH_LONG,
-                ).show()
+                if (showFeedback) {
+                    val message = e.message?.take(100).orEmpty()
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (message.isBlank()) "检查更新失败，请检查网络" else "检查更新失败：$message",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             } finally {
                 updateCheckInProgress = false
             }
