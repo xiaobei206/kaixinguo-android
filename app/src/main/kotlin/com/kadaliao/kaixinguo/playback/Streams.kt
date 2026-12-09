@@ -39,6 +39,9 @@ class StreamRegistry(
         synchronized(this) {
             val current = streams[uri]
             if (current == null || !current.canReuse(sources, key)) {
+                // This URI is the RAM-cache key. Never let bytes from the prior source/key
+                // masquerade as data for a replacement stream; disk entries remain URL-keyed.
+                if (current != null) mediaCache.releaseMemory(uri)
                 streams[uri] = StreamSource(sources.toList(), key?.copyOf(), http, mediaCache, uri)
             }
             // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
