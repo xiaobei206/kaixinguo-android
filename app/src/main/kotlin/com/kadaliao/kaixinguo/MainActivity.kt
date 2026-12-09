@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
         val interactive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
         if (!isInPictureInPictureMode && interactive) model.player.leaveApp()
         app.saveSession()
-        model.flush() // what was saved last reaches the disk
+        model.flush(timeoutMs = 250L) // bound lifecycle wait to avoid blocking the UI
     }
 
     override fun onUserLeaveHint() {
@@ -380,7 +380,9 @@ class MainActivity : ComponentActivity() {
      * This is a separate OEM-compatible path for devices that abort PackageInstaller sessions.
      */
     private fun openSystemInstallerFallback(info: UpdateInfo) {
-        lifecycleScope.launch {
+        if (updateJob?.isActive == true) return
+        updateJob = lifecycleScope.launch {
+            val thisJob = coroutineContext[Job]
             try {
                 val apk = withContext(Dispatchers.IO) {
                     AppUpdater.findVerifiedCachedApk(this@MainActivity, info)
@@ -402,12 +404,16 @@ class MainActivity : ComponentActivity() {
                         "version=${info.versionName}, apk=${apk.name}, bytes=${apk.length()}",
                 )
                 startActivity(intent)
+            } catch (e: CancellationException) {
+                throw e
             } catch (error: Exception) {
                 Log.e("KaixinguoUpdater", "Could not open verified APK with regular system installer", error)
                 updateState = UpdateUiState.Failed(
                     info,
                     "无法打开系统安装器：${error.javaClass.simpleName}: ${error.message.orEmpty()}",
                 )
+            } finally {
+                if (updateJob === thisJob) updateJob = null
             }
         }
     }

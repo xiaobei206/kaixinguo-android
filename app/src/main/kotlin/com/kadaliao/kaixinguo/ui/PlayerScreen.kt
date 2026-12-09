@@ -491,12 +491,12 @@ private val shadowed = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.4f),
 @Composable
 private fun VideoArea(hud: PlayerHud, edge: Boolean, chrome: Boolean, rotation: Rotation?, landscape: Boolean, search: () -> Unit, tabletEpisodesVisible: Boolean, toggleTabletEpisodes: (() -> Unit)?, modifier: Modifier) {
     val player = LocalModel.current.player
-    LaunchedEffect(hud.controlsVisible, hud.controlsPinned, hud.holding, player.paused, player.state, chrome) {
-        if (!chrome || !hud.controlsVisible || hud.controlsPinned || hud.holding || player.paused || player.state != PlayerState.Playing) {
+    LaunchedEffect(hud.controlsVisible, hud.controlsPinned, hud.tvHandoffDialogVisible, hud.holding, player.paused, player.state, chrome) {
+        if (!chrome || !hud.controlsVisible || hud.controlsPinned || hud.tvHandoffDialogVisible || hud.holding || player.paused || player.state != PlayerState.Playing) {
             return@LaunchedEffect
         }
         delay(3_000)
-        if (chrome && hud.controlsVisible && !hud.controlsPinned && !hud.holding && !player.paused && player.state == PlayerState.Playing) {
+        if (chrome && hud.controlsVisible && !hud.controlsPinned && !hud.tvHandoffDialogVisible && !hud.holding && !player.paused && player.state == PlayerState.Playing) {
             hud.controlsVisible = false
         }
     }
@@ -805,9 +805,7 @@ private suspend fun AwaitPointerEventScope.seekHorizontally(
         video.seek(if (lifted) target else initial)
         hud.seeking = false
         hud.seekPreviewRequestId += 1L // invalidate any frame capture still in flight
-        val old = hud.seekPreviewBitmap
         hud.seekPreviewBitmap = null
-        releasePreviewBitmap(old, scope)
         if (wasPlaying) video.play()
     }
 }
@@ -830,26 +828,12 @@ private fun requestSeekPreviewFrame(hud: PlayerHud, scope: CoroutineScope) {
 
         val callback = PixelCopy.OnPixelCopyFinishedListener { result ->
             if (result == PixelCopy.SUCCESS && hud.seeking && hud.seekPreviewRequestId == requestId) {
-                val old = hud.seekPreviewBitmap
                 hud.seekPreviewBitmap = frame
-                releasePreviewBitmap(old, scope)
-            } else if (!frame.isRecycled) {
-                frame.recycle()
             }
         }
-        val requested = runCatching {
+        runCatching {
             PixelCopy.request(surface, frame, callback, Handler(Looper.getMainLooper()))
-        }.isSuccess
-        if (!requested && !frame.isRecycled) frame.recycle()
-    }
-}
-
-/** Waits one frame before recycling so Compose cannot draw a recycled preview bitmap. */
-private fun releasePreviewBitmap(bitmap: Bitmap?, scope: CoroutineScope) {
-    if (bitmap == null) return
-    scope.launch {
-        withFrameMillis { }
-        if (!bitmap.isRecycled) bitmap.recycle()
+        }
     }
 }
 

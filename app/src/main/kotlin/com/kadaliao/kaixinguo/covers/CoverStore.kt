@@ -5,11 +5,13 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.util.LruCache
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -18,6 +20,39 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * Deduplicates concurrent loads owned by a single-threaded caller scope.
+ * A cancelled waiter cannot strand the shared Deferred in the in-flight map.
+ */
+internal class InFlightDeduplicator<K, V>(
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher,
+) {
+    private val loading = HashMap<K, Deferred<V?>>()
+    val inFlightCount: Int get() = loading.size
+
+    suspend fun getOrLoad(
+        key: K,
+        readCache: () -> V?,
+        writeCache: (V) -> Unit,
+        load: suspend () -> V?,
+    ): V? {
+        readCache()?.let { return it }
+        val task = loading.getOrPut(key) {
+            scope.async {
+                try {
+                    val value = withContext(io) { load() }
+                    if (value != null) writeCache(value)
+                    value
+                } finally {
+                    loading.remove(key)
+                }
+            }
+        }
+        return task.await()
+    }
+}
 
 /**
  * CoverStore downloads posters once, keeps them on disk as JPEG, scaled
@@ -34,10 +69,9 @@ class CoverStore(private val dir: File) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    // On the main thread, where the views ask.
-    private val loading = HashMap<String, Deferred<Bitmap?>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO.limitedParallelism(6)
+    private val deduplicator = InFlightDeduplicator<String, Bitmap>(scope, io)
 
     init {
         dir.mkdirs()
@@ -50,12 +84,12 @@ class CoverStore(private val dir: File) {
     suspend fun image(raw: String): Bitmap? {
         if (raw.isEmpty()) return null
         val k = key(raw)
-        memory.get(k)?.let { return it }
-        val task = loading.getOrPut(k) { scope.async(io) { load(k, raw) } }
-        val bmp = task.await()
-        loading.remove(k)
-        if (bmp != null) memory.put(k, bmp)
-        return bmp
+        return deduplicator.getOrLoad(
+            key = k,
+            readCache = { memory.get(k) },
+            writeCache = { memory.put(k, it) },
+            load = { load(k, raw) },
+        )
     }
 
     /** The cover's JPEG, if the disk has it. */

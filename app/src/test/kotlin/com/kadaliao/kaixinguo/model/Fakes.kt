@@ -28,7 +28,7 @@ import java.io.File
 import java.nio.file.Files
 
 /** FakeCatalog answers from what a test gives it, without the network. */
-class FakeCatalog : Catalog {
+open class FakeCatalog : Catalog {
     val discoverPages = HashMap<String, Page<SeriesSummary>>() // by cursor
     val series = HashMap<String, Series>()
     val episodes = HashMap<String, List<Episode>>()

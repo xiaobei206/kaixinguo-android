@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -38,6 +39,7 @@ class Feed(
     var lastFailure by mutableStateOf<Throwable?>(null)
         private set
     private var errorAt = 0L // System.nanoTime of the last failure
+    private var retryJob: Job? = null
 
     /** Route identity and request state included in the one-tap diagnostic report. */
     var diagnosticName: String = "内容列表"
@@ -111,6 +113,12 @@ class Feed(
     /** Whether the grid should ask for the next page. */
     val wantsMore: Boolean get() = fetch != null && (stale || more || !started)
 
+    private fun cancelScheduledRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retrying = false
+    }
+
     /**
      * Fetches the next page, unless one is on its way, the feed has no
      * more, or the last try failed a moment ago.
@@ -119,6 +127,7 @@ class Feed(
         val fetch = fetch ?: return
         if (loading || (started && !stale && !more)) return
         if (error != null && System.nanoTime() - errorAt < 5_000_000_000L) return
+        cancelScheduledRetry()
         loading = true
         started = true
         val cursor = if (stale) "" else this.cursor
@@ -153,6 +162,7 @@ class Feed(
      * has nothing to show; then it waits for the viewer.
      */
     private fun scheduleRetry() {
+        cancelScheduledRetry()
         if (cards.isNotEmpty() || tries >= 4) {
             retrying = false
             return
@@ -161,8 +171,9 @@ class Feed(
         tries++
         automaticRetryCount++
         retrying = true
-        scope.launch {
+        retryJob = scope.launch {
             delay(wait)
+            retryJob = null
             retrying = false
             error = null
             loadMore()
@@ -171,10 +182,10 @@ class Feed(
 
     /** Fetches again after an error, now. */
     fun retry() {
+        cancelScheduledRetry()
         if (loading) return
         tries = 0
         error = null
-        retrying = false
         // A successful empty first page is still retryable (notably for search).
         // Reset only an exhausted feed with no cards; populated feeds retain pagination.
         if (cards.isEmpty() && started && !more) {
@@ -193,6 +204,7 @@ class Feed(
      */
     suspend fun refresh(merging: Boolean) {
         val fetch = fetch ?: return
+        cancelScheduledRetry()
         if (loading) return
         loading = true
         recordRequest("")
@@ -200,6 +212,7 @@ class Feed(
             val p = fetch("")
             markSuccess(p)
             val had = cards.isNotEmpty()
+            val wasStale = stale
             val oldCursor = cursor
             val oldMore = more
             if (merging) {
@@ -212,9 +225,8 @@ class Feed(
             lastFailure = null
             tries = 0
             add(p)
-            if (merging && had) {
-                // The grid goes on from where it had got to, not from the
-                // fresh page's second.
+            if (merging && had && !wasStale) {
+                // Keep the old cursor only for a live feed; stale disk cache must keep the fresh cursor.
                 cursor = oldCursor
                 more = oldMore
             }

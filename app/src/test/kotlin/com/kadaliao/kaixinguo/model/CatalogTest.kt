@@ -500,6 +500,88 @@ class CatalogTest {
         assertEquals("c", f.cards.last().id) // the third page, not the second again
         assertTrue(f.more)
     }
+    
+    @Test
+    fun leavingDuringDeviceResetPreventsGhostPlayback() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val catalog = object : FakeCatalog() {
+            override suspend fun resetDevice() {
+                super.resetDevice()
+                gate.await()
+            }
+        }
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        catalog.series["1"] = Series(id = "1", title = "甲", episodeCount = 2, platform = PlatformType.OUTER)
+        catalog.episodes["1"] = episodes("1", 2)
+        model.player.play("1", 1)
+        runCurrent()
+        assertTrue(model.player.state is PlayerState.Failed)
+
+        catalog.playbacks["1e1"] = PlaybackResult(
+            playback = Playback(episodeId = "1e1", streams = listOf(Stream(definition = "720p", url = "https://cdn/1e1.mp4"))),
+        )
+        model.player.retryWithFreshDevice()
+        runCurrent()
+        assertEquals(PlayerState.ResettingDevice, model.player.state)
+        model.player.leave()
+        assertEquals(PlayerState.Idle, model.player.state)
+        assertFalse(model.player.isPresented)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PlayerState.Idle, model.player.state)
+        assertFalse(model.player.isPresented)
+        assertFalse(video.hasItem)
+    }
+
+    @Test
+    fun staleHomeMergingRefreshKeepsFreshNextCursor() = runTest {
+        val catalog = FakeCatalog()
+        val model = testModel(backgroundScope, catalog)
+        model.writeHomeCache(listOf(Card("cached1", "缓存一")))
+        catalog.discoverPages[""] = Page(
+            items = listOf(SeriesSummary(id = "fresh1", title = "新鲜一")),
+            cursor = "page2",
+            hasMore = true,
+        )
+        catalog.discoverPages["page2"] = Page(
+            items = listOf(SeriesSummary(id = "fresh2", title = "第二页")),
+            cursor = "page3",
+            hasMore = false,
+        )
+        val relaunched = testModel(backgroundScope, catalog, cache = model.cacheDir)
+        assertTrue(relaunched.home.stale)
+        relaunched.home.refresh(merging = true)
+        assertFalse(relaunched.home.stale)
+        assertEquals(listOf("fresh1", "cached1"), relaunched.home.cards.map { it.id })
+        relaunched.home.loadMore()
+        runCurrent()
+        assertEquals(listOf("fresh1", "cached1", "fresh2"), relaunched.home.cards.map { it.id })
+        assertEquals(listOf("discover:", "discover:page2"), catalog.calls)
+    }
+
+    @Test
+    fun manualRetryCancelsPendingAutomaticRetryTimer() = runTest {
+        var calls = 0
+        val feed = Feed(backgroundScope) {
+            calls++
+            if (calls == 1) throw IOException("first failure")
+            FeedPage(listOf(Card("a", "A")), cursor = "", more = false)
+        }
+        feed.loadMore()
+        runCurrent()
+        assertTrue(feed.retrying)
+        assertEquals(1, calls)
+        feed.retry()
+        runCurrent()
+        assertEquals(2, calls)
+        assertFalse(feed.retrying)
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(2, calls)
+    }
+
 }
 
 class StoreTest {

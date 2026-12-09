@@ -245,6 +245,35 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     fun canUseDiskCache(): Boolean =
         diskWritesActive() && diskCacheDelegate.isInitialized() && diskError.isBlank()
 
+    /** True when [position, position + length) is completely present in SimpleCache. */
+    fun isRangeFullyCachedOnDisk(source: String, position: Long, length: Long): Boolean {
+        if (length <= 0L || position < 0L || length > Long.MAX_VALUE - position ||
+            !diskCacheDelegate.isInitialized() || diskError.isNotBlank()
+        ) return false
+        val key = canonicalMediaCacheKey(source)
+        return runCatching {
+            diskCacheDelegate.value.getCachedBytes(key, position, length) >= length
+        }.getOrDefault(false)
+    }
+
+    /** True when [position, position + length) is contiguously cached in RAM. */
+    fun isRangeFullyCachedInMemory(uri: String, position: Long, length: Long): Boolean {
+        if (length <= 0L || position < 0L || length > Long.MAX_VALUE - position) return false
+        synchronized(memoryLock) {
+            var at = position
+            val end = position + length
+            while (at < end) {
+                val chunk = chunks[ChunkKey(uri, at / RAM_CHUNK_BYTES)] ?: return false
+                val chunkOffset = (at % RAM_CHUNK_BYTES).toInt()
+                val nextGap = chunk.valid.nextClearBit(chunkOffset)
+                val contiguous = minOf(end - at, (nextGap - chunkOffset).toLong())
+                if (contiguous <= 0L) return false
+                at += contiguous
+            }
+            return true
+        }
+    }
+
     fun noteNetworkTrouble() {
         if (config.diskMode == DiskCacheMode.ON_DEMAND && config.diskLimitMiB > 0) {
             diskWriteUntilElapsedMs = SystemClock.elapsedRealtime() + ON_DEMAND_WINDOW_MS

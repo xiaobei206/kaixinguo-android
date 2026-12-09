@@ -129,10 +129,15 @@ class AppModel(
     }
 
     /** Writes what is waiting to be saved, as the app leaves the screen. */
-    fun flush() {
-        history.flush()
-        favorites.flush()
-        sessions.flush()
+    fun flush(timeoutMs: Long? = null) {
+        if (timeoutMs == null) {
+            history.flush()
+            favorites.flush()
+            sessions.flush()
+        } else {
+            // All files share one FIFO writer, so this barrier includes earlier queued snapshots.
+            sessions.flush(timeoutMs)
+        }
     }
 
     // MARK: - The session

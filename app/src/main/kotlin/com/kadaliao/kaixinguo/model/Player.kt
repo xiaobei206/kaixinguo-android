@@ -99,7 +99,7 @@ fun interface Streams {
 
     fun configure(config: PlaybackLabConfig) {}
     fun shouldPrefetchMediaBody(): Boolean = false
-    fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
+    fun prefetchMedia(uri: String, maxBytes: Long, priority: Int, storeInRam: Boolean = true): Long = 0L
     fun releaseMemory(uri: String) {}
     fun demoteMemory(uri: String) {}
     fun noteNetworkTrouble() {}
@@ -264,8 +264,13 @@ class Player internal constructor(
         private set
     var prewarmEpisodes by mutableStateOf(emptyList<Int>())
         private set
-    private data class PrefetchedStream(val result: PlaybackResult, val quality: Int?, val uri: String)
-    private val prefetchedStreams = HashMap<String, PrefetchedStream>()
+    private data class PrefetchedStream(
+        val result: PlaybackResult,
+        val quality: Int?,
+        val uri: String,
+        val episodeNumber: Int,
+    )
+    private val prefetchedStreams = LinkedHashMap<String, PrefetchedStream>()
     private var sleepJob: Job? = null
     private var ticker: Job? = null
     private var danmakuFor = "" // the episode whose comments are here, or on their way
@@ -583,6 +588,8 @@ class Player internal constructor(
         if (watch != null && watch.episode == n && !watch.finished) from = maxOf(from, watch.position - 3)
         from = from.coerceAtLeast(0.0)
 
+        prefetchJob?.cancel()
+        prefetchJob = null
         val token = ++gen
         pending = false
         state = PlayerState.ResettingDevice
@@ -591,7 +598,8 @@ class Player internal constructor(
             try {
                 app.catalog.resetDevice()
                 if (gen != token) return@launch
-                futures.remove(ep.id)
+                futures.clear()
+                prefetchedStreams.clear()
                 play(id, n, from)
             } catch (e: CancellationException) {
                 throw e
@@ -611,7 +619,7 @@ class Player internal constructor(
         isPresented = false
         if (inPictureInPicture) return
         video.pause()
-        if (state == PlayerState.Resolving) {
+        if (state == PlayerState.Resolving || state == PlayerState.ResettingDevice) {
             gen++
             pending = false
             state = PlayerState.Idle
@@ -892,8 +900,13 @@ class Player internal constructor(
                             prewarmStatus = "正在预取第 $nextNumber 集媒体正文"
                             val limitBytes = config.prefetchLimitMiB.toLong() * (1024L * 1024L)
                             try {
+                                val keepInRam = offset <= config.resourceDepth
                                 val readBytes = runInterruptible(Dispatchers.IO) {
-                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceIn(1, 3))
+                                    streams.prefetchMedia(
+                                        uri, limitBytes,
+                                        priority = (config.resourceDepth - offset + 2).coerceIn(1, 3),
+                                        storeInRam = keepInRam,
+                                    )
                                 }
                                 if (readBytes > 0) {
                                     bodyPrefetchedCount++
@@ -908,9 +921,14 @@ class Player internal constructor(
 
                         if (prewarmStillValid(sp, currentNumber, currentGen) && !expired(result.playback)) {
                             if (offset <= config.resourceDepth) {
-                                prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
-                                while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
-                                    prefetchedStreams.remove(prefetchedStreams.keys.first())
+                                prefetchedStreams.remove(next.id)
+                                prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri, nextNumber)
+                                val maxWarm = (config.resourceDepth + 1).coerceAtLeast(2)
+                                while (prefetchedStreams.size > maxWarm) {
+                                    val farthestKey = prefetchedStreams.entries
+                                        .maxByOrNull { kotlin.math.abs(it.value.episodeNumber - currentNumber) }
+                                        ?.key ?: break
+                                    prefetchedStreams.remove(farthestKey)
                                 }
                             }
                             prepared += nextNumber

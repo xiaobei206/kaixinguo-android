@@ -117,9 +117,10 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
             "content-type", "content-length", "content-range", "accept-ranges", "content-encoding",
             "server", "age", "via", "x-cache", "date", "retry-after", "cf-ray", "x-request-id", "x-tt-logid",
         )
-        val safeHeaders = responseException?.headerFields.orEmpty().entries.flatMap { (name, values) ->
-            if (name.trim().lowercase() !in allowedHeaders) emptyList()
-            else values.map { name + ": " + sanitizeDiagnosticText(it) }
+        val safeHeaders = responseException?.headerFields.orEmpty().entries.flatMap { (rawName, rawValues) ->
+            val name = rawName?.trim().orEmpty()
+            if (name.lowercase() !in allowedHeaders) emptyList()
+            else rawValues.orEmpty().filterNotNull().map { "$name: ${sanitizeDiagnosticText(it)}" }
         }.take(24)
         val snapshot = PlaybackDiagnostics.snapshot()
         val duration = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
