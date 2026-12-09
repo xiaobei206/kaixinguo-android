@@ -234,7 +234,7 @@ fun PlayerScreen(inPip: Boolean) {
     // A new episode starts with the controls available; playback will hide them after a short idle period.
     LaunchedEffect(player.number) {
         hud.controlsVisible = true
-        hud.controlsPinned = false
+        hud.controlsPinned = hud.tvHandoffDialogVisible
         if (panel) showTabletEpisodes = false
     }
 
@@ -429,6 +429,9 @@ private class PlayerHud {
 
     /** Temporarily prevents auto-hide while a gesture, menu, or seek drag is active. */
     var controlsPinned by mutableStateOf(false)
+
+    /** Keeps controls pinned when TV discovery remains open across an auto-next episode. */
+    var tvHandoffDialogVisible by mutableStateOf(false)
 
     /** Disables video-surface gestures together with the screen-orientation lock. */
     var touchLocked by mutableStateOf(false)
@@ -1043,7 +1046,13 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, sear
                     )
                 }
             }
-            TvHandoffButton(model = LocalModel.current)
+            TvHandoffButton(
+                model = LocalModel.current,
+                onDialogVisibilityChanged = { visible ->
+                    hud.tvHandoffDialogVisible = visible
+                    hud.controlsPinned = visible
+                },
+            )
             MoreMenu(hud)
         }
         if (showFullscreenClock) {

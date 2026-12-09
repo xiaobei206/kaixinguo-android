@@ -26,6 +26,10 @@ import java.io.File
 import java.io.IOException
 import java.util.BitSet
 import java.util.LinkedHashMap
+import java.util.LinkedHashSet
+import java.util.TreeSet
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -91,6 +95,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val diskDirectory = File(appContext.cacheDir, "playback-media")
     private val memoryLock = Any()
     private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
+    private val priorityBuckets = Array(5) { LinkedHashSet<ChunkKey>() }
+    private val chunksPerUri = HashMap<String, Int>()
     private val activeBands = HashMap<String, Long>()
     private var memoryAllocatedBytes = 0L
     private var memoryCachedBytes = 0L
@@ -104,13 +110,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val networkBytes = AtomicLong()
     private val prefetchedBytes = AtomicLong()
 
-    private val evictor = AdaptiveCacheEvictor { config.diskLimitMiB.toLong() * MIB }
+    private val cacheMaintenanceExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "kaixinguo-cache-maintenance").apply { isDaemon = true }
+    }
+    private val diskTrimRequestVersion = AtomicLong()
+    private val diskTrimWorkerRunning = AtomicBoolean(false)
+    private val evictor = AdaptiveCacheEvictor(config.diskLimitMiB.toLong() * MIB)
     private val diskCacheDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         diskDirectory.mkdirs()
-        SimpleCache(diskDirectory, evictor).also {
-            evictor.bind(it)
-            evictor.trim(it)
-        }
+        SimpleCache(diskDirectory, evictor)
     }
 
     private val networkTransferListener = object : TransferListener {
@@ -128,13 +136,52 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun configure(next: PlaybackLabConfig) {
         config = next.normalized()
+        evictor.updateMaxBytes(config.diskLimitMiB.toLong() * MIB)
         diskError = ""
         if (config.diskMode == DiskCacheMode.OFF) diskWriteUntilElapsedMs = 0L
-        synchronized(memoryLock) {
-            trimMemoryLocked(effectiveMemoryBudgetLocked())
+        scheduleMemoryTrim()
+        if (diskCacheDelegate.isInitialized()) scheduleDiskTrim(diskCacheDelegate.value)
+    }
+
+    private fun scheduleMemoryTrim() {
+        cacheMaintenanceExecutor.execute {
+            synchronized(memoryLock) {
+                trimMemoryLocked(effectiveMemoryBudgetLocked())
+            }
         }
-        if (diskCacheDelegate.isInitialized()) {
-            runCatching { evictor.trim(diskCacheDelegate.value) }
+    }
+
+    private fun scheduleDiskTrim(cache: Cache) {
+        diskTrimRequestVersion.incrementAndGet()
+        if (!diskTrimWorkerRunning.compareAndSet(false, true)) return
+        cacheMaintenanceExecutor.execute {
+            var processedVersion = -1L
+            try {
+                while (true) {
+                    val version = diskTrimRequestVersion.get()
+                    processedVersion = version
+                    trimDiskCacheSnapshot(cache, evictor.limitBytes())
+                    if (diskTrimRequestVersion.get() == version) break
+                }
+            } finally {
+                diskTrimWorkerRunning.set(false)
+                if (diskTrimRequestVersion.get() != processedVersion) scheduleDiskTrim(cache)
+            }
+        }
+    }
+
+    /** External trim owns only its local snapshot, never the callback-owned LRU set. */
+    private fun trimDiskCacheSnapshot(cache: Cache, limitBytes: Long) {
+        var space = runCatching { cache.cacheSpace }.getOrNull() ?: return
+        if (space <= limitBytes) return
+        val candidates = runCatching {
+            cache.keys.toList()
+                .flatMap { key -> cache.getCachedSpans(key).toList() }
+                .sortedWith(compareBy<CacheSpan> { it.lastTouchTimestamp }.thenBy { it.key }.thenBy { it.position })
+        }.getOrElse { return }
+        trimSpanSnapshot(candidates, space, limitBytes) { span ->
+            cache.removeSpan(span)
+            cache.cacheSpace
         }
     }
 
@@ -224,7 +271,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun hasMemoryAt(uri: String, position: Long): Boolean = synchronized(memoryLock) {
         if (position < 0) return@synchronized false
-        chunks[ChunkKey(uri, position / RAM_CHUNK_BYTES)]?.valid?.get((position % RAM_CHUNK_BYTES).toInt()) == true
+        val key = ChunkKey(uri, position / RAM_CHUNK_BYTES)
+        val chunk = chunks[key] ?: return@synchronized false
+        touchChunkLocked(key, chunk)
+        chunk.valid.get((position % RAM_CHUNK_BYTES).toInt())
     }
 
     /** Reads only a contiguous cached range; cache gaps are never filled with zeroes. */
@@ -236,6 +286,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             while (copied < length) {
                 val key = ChunkKey(uri, at / RAM_CHUNK_BYTES)
                 val chunk = chunks[key] ?: break
+                touchChunkLocked(key, chunk)
                 val chunkOffset = (at % RAM_CHUNK_BYTES).toInt()
                 val nextGap = chunk.valid.nextClearBit(chunkOffset)
                 val n = minOf(length - copied, nextGap - chunkOffset)
@@ -267,7 +318,6 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val added = count - oldValid
                 chunk.validBytes += added
                 memoryCachedBytes += added.toLong()
-                chunk.priority = maxOf(chunk.priority, priority)
                 copied += count
                 at += count
             }
@@ -276,23 +326,41 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     private fun getOrCreateChunkLocked(key: ChunkKey, priority: Int): RamChunk? {
-        chunks[key]?.let {
-            it.priority = maxOf(it.priority, priority)
-            return it
+        val requestedPriority = priority.coerceIn(1, 4)
+        chunks[key]?.let { existing ->
+            val nextPriority = maxOf(existing.priority, requestedPriority)
+            if (nextPriority != existing.priority) moveChunkPriorityLocked(key, existing, nextPriority)
+            else touchChunkLocked(key, existing)
+            return existing
         }
         val allocation = (RAM_CHUNK_BYTES + RAM_CHUNK_OVERHEAD_BYTES).toLong()
         val budget = effectiveMemoryBudgetLocked()
         if (allocation > budget) return null
         while (memoryAllocatedBytes + allocation > budget) {
-            val minPriority = chunks.values.minOfOrNull { it.priority } ?: return null
-            if (minPriority > priority) return null
-            val victim = chunks.entries.firstOrNull { it.value.priority == minPriority } ?: return null
-            removeChunkLocked(victim.key)
+            val minPriority = (1..4).firstOrNull { priorityBuckets[it].isNotEmpty() } ?: return null
+            if (minPriority > requestedPriority) return null
+            removeChunkLocked(priorityBuckets[minPriority].first())
         }
-        val created = RamChunk(priority)
+        val created = RamChunk(requestedPriority)
         chunks[key] = created
+        priorityBuckets[requestedPriority].add(key)
+        chunksPerUri[key.uri] = (chunksPerUri[key.uri] ?: 0) + 1
         memoryAllocatedBytes += created.allocatedBytes
         return created
+    }
+
+    private fun touchChunkLocked(key: ChunkKey, chunk: RamChunk) {
+        val bucket = chunk.priority.coerceIn(1, 4)
+        priorityBuckets[bucket].remove(key)
+        priorityBuckets[bucket].add(key)
+    }
+
+    private fun moveChunkPriorityLocked(key: ChunkKey, chunk: RamChunk, priority: Int) {
+        val next = priority.coerceIn(1, 4)
+        priorityBuckets[chunk.priority.coerceIn(1, 4)].remove(key)
+        chunk.priority = next
+        priorityBuckets[next].remove(key)
+        priorityBuckets[next].add(key)
     }
 
     fun markActive(uri: String, position: Long) {
@@ -304,7 +372,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             for ((key, chunk) in chunks) {
                 if (key.uri != uri) continue
                 val chunkStart = key.index * RAM_CHUNK_BYTES
-                chunk.priority = if (chunkStart + RAM_CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
+                val nextPriority = if (chunkStart + RAM_CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
+                if (nextPriority != chunk.priority) moveChunkPriorityLocked(key, chunk, nextPriority)
             }
         }
     }
@@ -313,7 +382,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     fun demoteMemory(uri: String) {
         synchronized(memoryLock) {
             chunks.forEach { (key, chunk) ->
-                if (key.uri == uri) chunk.priority = 1
+                if (key.uri == uri && chunk.priority != 1) moveChunkPriorityLocked(key, chunk, 1)
             }
         }
     }
@@ -333,6 +402,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     private fun removeChunkLocked(key: ChunkKey) {
         val removed = chunks.remove(key) ?: return
+        priorityBuckets[removed.priority.coerceIn(1, 4)].remove(key)
+        val count = (chunksPerUri[key.uri] ?: 1) - 1
+        if (count <= 0) chunksPerUri.remove(key.uri) else chunksPerUri[key.uri] = count
         memoryAllocatedBytes = (memoryAllocatedBytes - removed.allocatedBytes).coerceAtLeast(0L)
         memoryCachedBytes = (memoryCachedBytes - removed.validBytes).coerceAtLeast(0L)
     }
@@ -349,10 +421,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     private fun trimMemoryLocked(targetAllocatedBytes: Long) {
-        while (memoryAllocatedBytes > targetAllocatedBytes && chunks.isNotEmpty()) {
-            val minPriority = chunks.values.minOfOrNull { it.priority } ?: return
-            val victim = chunks.entries.firstOrNull { it.value.priority == minPriority } ?: return
-            removeChunkLocked(victim.key)
+        while (memoryAllocatedBytes > targetAllocatedBytes) {
+            val minPriority = (1..4).firstOrNull { priorityBuckets[it].isNotEmpty() } ?: return
+            removeChunkLocked(priorityBuckets[minPriority].first())
         }
     }
 
@@ -367,11 +438,11 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 effectiveMemoryBudgetLocked(),
                 memoryAllocatedBytes,
                 memoryCachedBytes,
-                chunks.keys.asSequence().map { it.uri }.distinct().count().toLong(),
+                chunksPerUri.size.toLong(),
             )
         }
         val initialized = diskCacheDelegate.isInitialized()
-        val diskUsed = if (initialized) runCatching { diskCacheDelegate.value.cacheSpace }.getOrDefault(0L) else 0L
+        val diskUsed = if (initialized) evictor.cachedBytes else 0L
         val status = when {
             diskError.isNotBlank() -> "缓存异常：已旁路闪存，继续网络读取"
             config.diskLimitMiB <= 0 -> "磁盘容量为 0，闪存缓存停用"
@@ -412,45 +483,82 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 
-    private inner class AdaptiveCacheEvictor(private val maxBytes: () -> Long) : CacheEvictor {
-        @Volatile private var bound: Cache? = null
-
-        fun bind(cache: Cache) {
-            bound = cache
+    private inner class AdaptiveCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+        @Volatile private var maxBytes = initialMaxBytes.coerceAtLeast(0L)
+        @Volatile private var currentSize = 0L
+        private val leastRecentlyUsed = TreeSet<CacheSpan> { left, right ->
+            val timestampOrder = left.lastTouchTimestamp.compareTo(right.lastTouchTimestamp)
+            if (timestampOrder != 0) timestampOrder else left.compareTo(right)
         }
 
-        override fun onCacheInitialized() {
-            bound?.let { trim(it) }
+        fun updateMaxBytes(bytes: Long) {
+            maxBytes = bytes.coerceAtLeast(0L)
         }
+
+        fun limitBytes(): Long = maxBytes
+
+        val cachedBytes: Long
+            get() = currentSize.coerceAtLeast(0L)
+
+        // SimpleCache invokes span callbacks while holding its own monitor; initialization
+        // populates the set through onSpanAdded, just like Media3's LRU evictor.
+        override fun onCacheInitialized() = Unit
 
         override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
-            val limit = maxBytes().coerceAtLeast(0L)
-            val reserve = if (length > 0 && length != C.LENGTH_UNSET.toLong()) length else DISK_FRAGMENT_BYTES
-            trim(cache, (limit - minOf(limit, reserve)).coerceAtLeast(0L))
+            val requiredSpace = if (length > 0 && length != C.LENGTH_UNSET.toLong()) length else DISK_FRAGMENT_BYTES
+            evictCache(cache, requiredSpace)
         }
 
         override fun onSpanAdded(cache: Cache, span: CacheSpan) {
-            trim(cache)
+            if (leastRecentlyUsed.add(span)) currentSize += span.length
+            evictCache(cache, 0L)
         }
 
-        override fun onSpanRemoved(cache: Cache, span: CacheSpan) = Unit
+        override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+            // The set may have been polled before removeSpan; this callback remains authoritative.
+            leastRecentlyUsed.remove(span)
+            currentSize = (currentSize - span.length).coerceAtLeast(0L)
+        }
 
         override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
-            trim(cache)
+            onSpanRemoved(cache, oldSpan)
+            onSpanAdded(cache, newSpan)
         }
 
         override fun requiresCacheSpanTouches(): Boolean = true
 
-        @Synchronized
-        fun trim(cache: Cache, limitBytes: Long = maxBytes().coerceAtLeast(0L)) {
-            val limit = limitBytes.coerceAtLeast(0L)
-            while (runCatching { cache.cacheSpace }.getOrDefault(0L) > limit) {
-                val oldest = runCatching {
-                    cache.keys.toList().flatMap { cache.getCachedSpans(it).toList() }
-                        .minByOrNull { it.lastTouchTimestamp }
-                }.getOrNull() ?: return
-                if (runCatching { cache.removeSpan(oldest) }.isFailure) return
+        /** Called only from SimpleCache callbacks under its monitor; no second evictor lock. */
+        private fun evictCache(cache: Cache, requiredSpace: Long) {
+            val skipped = ArrayList<CacheSpan>()
+            var attempts = leastRecentlyUsed.size
+            while (currentSize + requiredSpace > maxBytes && attempts > 0) {
+                val oldest = leastRecentlyUsed.pollFirst() ?: break
+                val before = currentSize
+                runCatching { cache.removeSpan(oldest) }
+                if (currentSize >= before) skipped += oldest
+                attempts--
             }
+            leastRecentlyUsed.addAll(skipped)
         }
     }
+}
+
+
+/**
+ * Applies removals to a finite snapshot. A span that is locked, stale, or otherwise
+ * cannot be removed is attempted once and cannot trap the cache trimmer in a spin loop.
+ */
+internal fun <T> trimSpanSnapshot(
+    candidates: List<T>,
+    currentBytes: Long,
+    limitBytes: Long,
+    removeAndMeasure: (T) -> Long,
+): Long {
+    var remaining = currentBytes
+    for (candidate in candidates) {
+        if (remaining <= limitBytes) break
+        val before = remaining
+        remaining = runCatching { removeAndMeasure(candidate) }.getOrDefault(before)
+    }
+    return remaining
 }

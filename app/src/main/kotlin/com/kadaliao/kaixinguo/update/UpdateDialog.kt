@@ -75,7 +75,7 @@ fun UpdateDialog(
                         LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
                         Text("正在下载：${state.progress}%")
                     }
-                    is UpdateUiState.AwaitingPermission -> Text("首次安装更新需要允许「红果去广」安装未知应用。开启后返回应用即可继续。")
+                    is UpdateUiState.AwaitingPermission -> Text("首次安装更新需要允许「开心果」安装未知应用。开启后返回应用即可继续。")
                     is UpdateUiState.Installing -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator()
                         Text("下载与校验完成，正在提交系统安装，等待 Android 返回安装结果。")

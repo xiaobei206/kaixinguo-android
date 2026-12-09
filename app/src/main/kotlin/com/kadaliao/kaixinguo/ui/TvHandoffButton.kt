@@ -45,7 +45,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
+fun TvHandoffButton(
+    model: AppModel,
+    modifier: Modifier = Modifier,
+    onDialogVisibilityChanged: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     val application = context.applicationContext as KaixinguoApplication
     val scope = rememberCoroutineScope()
@@ -58,7 +62,10 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
     var recent by remember { mutableStateOf(TvHandoffPayload.load(context)) }
 
     DisposableEffect(discovery) {
-        onDispose { discovery.stop() }
+        onDispose {
+            discovery.stop()
+            onDialogVisibilityChanged(false)
+        }
     }
 
     LaunchedEffect(showDialog, scanning) {
@@ -98,6 +105,13 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
         )
     }
 
+    fun dismissDialog() {
+        onDialogVisibilityChanged(false)
+        showDialog = false
+        scanning = false
+        discovery.stop()
+    }
+
     fun currentPayload(): TvHandoffPayload? {
         val player = model.player
         val id = player.seriesID
@@ -112,6 +126,7 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
 
     IconButton(
         onClick = {
+            onDialogVisibilityChanged(true)
             showDialog = true
             search()
         },
@@ -124,11 +139,7 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
     if (showDialog) {
         AlertDialog(
             onDismissRequest = {
-                if (!sending) {
-                    showDialog = false
-                    scanning = false
-                    discovery.stop()
-                }
+                if (!sending) dismissDialog()
             },
             title = { Text("选择电视") },
             text = {
@@ -192,7 +203,7 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
                                                             "投屏成功：${device.displayName} 已确认开始播放（$item）",
                                                             Toast.LENGTH_LONG,
                                                         ).show()
-                                                        showDialog = false
+                                                        dismissDialog()
                                                     } else {
                                                         TvHandoffResultRecord.save(
                                                             context, device.displayName, payload,
@@ -259,11 +270,7 @@ fun TvHandoffButton(model: AppModel, modifier: Modifier = Modifier) {
             dismissButton = {
                 TextButton(
                     onClick = {
-                        if (!sending) {
-                            showDialog = false
-                            scanning = false
-                            discovery.stop()
-                        }
+                        if (!sending) dismissDialog()
                     },
                     enabled = !sending,
                 ) { Text("关闭") }
