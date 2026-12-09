@@ -11,7 +11,11 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class PhoneDiagnosticReport(
@@ -53,9 +57,18 @@ class PhoneDiagnosticReceiver(context: Context) {
 
     private val app = context.applicationContext
     private val nsd = app.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private val executor = Executors.newCachedThreadPool { task ->
-        Thread(task, "kaixinguo-diagnostic-rx").apply { isDaemon = true }
+    private val acceptExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "kaixinguo-diagnostic-accept").apply { isDaemon = true }
     }
+    private val clientExecutor = ThreadPoolExecutor(
+        2,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(16),
+        { task -> Thread(task, "kaixinguo-diagnostic-client").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
     private val started = AtomicBoolean(false)
     @Volatile private var server: ServerSocket? = null
     @Volatile private var registration: NsdManager.RegistrationListener? = null
@@ -64,7 +77,7 @@ class PhoneDiagnosticReceiver(context: Context) {
     fun start(received: (PhoneDiagnosticReport) -> Unit) {
         if (!started.compareAndSet(false, true)) return
         onReceived = received
-        executor.execute {
+        acceptExecutor.execute {
             try {
                 val socket = ServerSocket()
                 socket.reuseAddress = true
@@ -73,7 +86,11 @@ class PhoneDiagnosticReceiver(context: Context) {
                 registerService(socket.localPort)
                 while (!socket.isClosed) {
                     val client = socket.accept()
-                    executor.execute { handleClient(client) }
+                    try {
+                        clientExecutor.execute { handleClient(client) }
+                    } catch (_: RejectedExecutionException) {
+                        runCatching { client.close() }
+                    }
                 }
             } catch (e: Exception) {
                 if (started.get()) Log.e(TAG, "diagnostic receiver stopped", e)
@@ -88,7 +105,8 @@ class PhoneDiagnosticReceiver(context: Context) {
         runCatching { server?.close() }
         server = null
         onReceived = null
-        executor.shutdownNow()
+        acceptExecutor.shutdownNow()
+        clientExecutor.shutdownNow()
     }
 
     private fun registerService(port: Int) {
@@ -157,6 +175,7 @@ class PhoneDiagnosticReceiver(context: Context) {
         }
     }
 
+    @Synchronized
     private fun persist(item: PhoneDiagnosticReport): Boolean {
         val folder = File(app.filesDir, "diagnostic-inbox")
         if (!folder.exists() && !folder.mkdirs()) return false
@@ -169,11 +188,22 @@ class PhoneDiagnosticReceiver(context: Context) {
             .put("sourceVersion", item.sourceVersion)
             .put("receivedAt", item.receivedAt)
             .put("report", item.report)
-        val temporary = File(folder, "$safeId.tmp")
+        val temporary = File(folder, "$safeId.${UUID.randomUUID()}.tmp")
         temporary.writeText(json.toString(), Charsets.UTF_8)
         if (!temporary.renameTo(target)) {
-            temporary.copyTo(target, overwrite = true)
-            temporary.delete()
+            if (target.exists()) {
+                temporary.delete()
+                return false
+            }
+            try {
+                temporary.copyTo(target, overwrite = false)
+            } catch (error: Exception) {
+                temporary.delete()
+                if (target.exists()) return false
+                throw error
+            } finally {
+                temporary.delete()
+            }
         }
         folder.listFiles { file -> file.isFile && file.extension == "json" }
             .orEmpty()
@@ -185,7 +215,7 @@ class PhoneDiagnosticReceiver(context: Context) {
 
     private fun readLineLimited(socket: java.net.Socket): String? {
         val output = ByteArrayOutputStream()
-        val input = socket.getInputStream()
+        val input = java.io.BufferedInputStream(socket.getInputStream())
         while (output.size() <= MAX_REQUEST_BYTES) {
             val value = input.read()
             if (value < 0) break
