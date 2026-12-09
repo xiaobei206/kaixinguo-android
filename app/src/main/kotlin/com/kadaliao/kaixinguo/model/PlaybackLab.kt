@@ -200,7 +200,7 @@ data class PlaybackLabStats(
 )
 
 /** The mobile-data and Wi-Fi profiles are saved independently in the same local settings file. */
-private data class PlaybackLabSettings(
+internal data class PlaybackLabSettings(
     val mobileConfig: PlaybackLabConfig,
     val wifiConfig: PlaybackLabConfig,
 ) {
