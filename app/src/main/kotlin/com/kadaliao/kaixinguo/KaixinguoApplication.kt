@@ -1,6 +1,9 @@
 package com.kadaliao.kaixinguo
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import androidx.compose.runtime.snapshotFlow
@@ -36,6 +39,7 @@ class KaixinguoApplication : Application() {
     lateinit var covers: CoverStore
         private set
     val router = Router()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -68,11 +72,43 @@ class KaixinguoApplication : Application() {
                 // however this one ends.
                 router.restore(m.lastSession)
                 scope.launch { snapshotFlow { router.saveTo(m.session()) }.collect(m::saveSession) }
+                observeNetworkMode(m)
             }
         } catch (e: Exception) {
             startError = e.message ?: e.toString()
             Log.e("kxg", "start", e)
         }
+    }
+
+    private fun observeNetworkMode(m: AppModel) {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
+
+        fun updateMode() {
+            val network = connectivity.activeNetwork
+            val capabilities = network?.let(connectivity::getNetworkCapabilities)
+            val wifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            m.scope.launch { m.updateNetworkMode(wifi) }
+        }
+
+        updateMode()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = updateMode()
+            override fun onLost(network: Network) = updateMode()
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = updateMode()
+        }
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkCallback = callback }
+            .onFailure { Log.w("kxg", "无法监听当前网络类型；将继续使用移动数据配置", it) }
+    }
+
+    override fun onTerminate() {
+        networkCallback?.let { callback ->
+            getSystemService(ConnectivityManager::class.java)?.let { manager ->
+                runCatching { manager.unregisterNetworkCallback(callback) }
+            }
+        }
+        networkCallback = null
+        super.onTerminate()
     }
 
     /** Saves where the viewer is now, as the app leaves the screen. */
