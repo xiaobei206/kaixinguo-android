@@ -26,17 +26,23 @@ class StreamRegistry(
     private val http: DataSource.Factory,
     private val mediaCache: PlaybackMediaCache,
 ) : Streams {
-    private val streams = LinkedHashMap<String, StreamSource>()
+    private val streams = LinkedHashMap<String, StreamSource>(16, 0.75f, true)
 
-    override fun register(sources: List<String>, key: ByteArray?): String {
-        val uri = "$SCHEME://episode/${UUID.randomUUID()}.mp4"
+    override fun register(sources: List<String>, key: ByteArray?): String =
+        register(sources, key, UUID.randomUUID().toString())
+
+    override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(cacheId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
             streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
-            // Up to five upcoming streams plus active and recently used items.
+            // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
             while (streams.size > 12) {
                 val oldest = streams.keys.first()
                 streams.remove(oldest)
-                mediaCache.releaseMemory(oldest)
+                mediaCache.forgetStream(oldest)
             }
         }
         return uri
