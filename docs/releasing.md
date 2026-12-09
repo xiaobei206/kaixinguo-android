@@ -10,7 +10,7 @@ APK 要一直用同一把密钥签名，用户才能直接覆盖升级。密钥�
 
 - 密钥文件：`~/keys/kaixinguo.jks`（别名 `kaixinguo`，RSA 4096，有效到 2126 年）
 - 密码：存在 macOS 钥匙串里，名称是「开心果 Android 签名密钥密码」（服务名 `kaixinguo-android-keystore`）
-- 证书 SHA-256 指纹：`9e9a4ece9c19ec09d3be9dc4f515bcce22f318e0f026253945e4041f64b42214`
+- 证书 SHA-256 指纹：`FB:AF:97:3E:63:79:1B:A2:59:FA:B5:B4:EB:D4:96:6A:05:84:DB:F5:43:4E:6E:EE:25:E3:51:BF:57:5A:92:34`
 
 密钥文件和密码要另外备份一份，比如存进密码管理器。
 

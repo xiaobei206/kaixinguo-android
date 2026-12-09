@@ -457,7 +457,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
 private fun labBytes(bytes: Long): String {
     val value = bytes.coerceAtLeast(0L)
     return when {
-        value >= 1024L * 1024L * 1024L -> "${value / (1024L * 1024L * 1024L)} GiB"
+        value >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GiB", value.toDouble() / (1024.0 * 1024.0 * 1024.0))
         value >= 1024L * 1024L -> "${value / (1024L * 1024L)} MiB"
         value >= 1024L -> "${value / 1024L} KiB"
         else -> "${value} B"

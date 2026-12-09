@@ -118,7 +118,7 @@ private fun SeriesBody(sp: SeriesPage, series: Series) {
     val wide = isWide()
     val scroll = rememberScrollState()
     val threshold = with(LocalDensity.current) { (if (wide) 260 else 170).dp.toPx() }
-    val titleInBar by remember { derivedStateOf { scroll.value > threshold } }
+    val titleInBar by remember(threshold) { derivedStateOf { scroll.value > threshold } }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             Hero(sp, series, wide)

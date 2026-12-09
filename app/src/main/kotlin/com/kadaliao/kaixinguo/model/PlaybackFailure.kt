@@ -349,7 +349,6 @@ data class PlaybackFailure(
         appendLine("SDK 建议可重试：" + retryable)
         appendLine("SDK 建议等待：" + retryAfterMs + " ms")
         appendLine("建议刷新匿名设备重试：" + canRefreshDevice)
-        appendLine("手机和设备环境：" + SdkDiagnostics.environmentSummary())
         appendLine("隐私说明：匿名标识只显示短摘要；不记录原始设备 ID、Cookie、Token、签名或完整响应体。")
         appendLine("最近 SDK 请求记录：")
         if (events.isEmpty()) appendLine("（无）")

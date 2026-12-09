@@ -186,12 +186,15 @@ internal class Sample(
  * findMoov walks the top-level boxes until it finds moov, which faststart
  * files keep before mdat and others after it.
  */
+private const val MAX_MOOV_SIZE_BYTES = 64L * 1024L * 1024L
+
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
+    if (total < 8L) throw CencException("cenc: file too small")
     val probe = 64L shl 10
     val head = fetch.read(0, minOf(probe, total))
     var off = 0L
-    while (off + 8 <= total) {
-        val hdr = if (off + 16 <= head.size) {
+    while (off <= total - 8L) {
+        val hdr = if (off <= head.size.toLong() - 16L) {
             head.copyOfRange(off.toInt(), off.toInt() + 16)
         } else {
             fetch.read(off, minOf(16, total - off))
@@ -204,8 +207,11 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
         } else if (size == 0L) {
             size = total - off
         }
-        if (size < 8 || off + size > total) {
+        if (size < 8 || off > total || size > total - off) {
             throw CencException("cenc: bad box \"$type\" at $off")
+        }
+        if (type == "moov" && size > MAX_MOOV_SIZE_BYTES) {
+            throw CencException("cenc: moov box exceeds 64 MiB")
         }
         if (type == "moov") {
             if (off + size <= head.size) {

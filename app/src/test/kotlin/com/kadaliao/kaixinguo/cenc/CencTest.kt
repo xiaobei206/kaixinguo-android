@@ -110,6 +110,42 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
 
 class CencTest {
     @Test
+    fun rejectsOversizedMoovBeforeReadingItsBody() {
+        val declaredSize = 64 * 1024 * 1024 + 1
+        val header = ByteArray(16)
+        header[0] = (declaredSize ushr 24).toByte()
+        header[1] = (declaredSize ushr 16).toByte()
+        header[2] = (declaredSize ushr 8).toByte()
+        header[3] = declaredSize.toByte()
+        "moov".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        val fetch = Fetch { offset, _ ->
+            if (offset == 0L) header else throw AssertionError("oversized moov body must not be fetched")
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(declaredSize.toLong(), fetch)
+        }
+    }
+
+    @Test
+    fun rejectsExtendedBoxSizeWithoutOverflowingOffset() {
+        val header = ByteArray(24)
+        header[3] = 8 // A valid first box advances the next offset to eight.
+        "free".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        header[11] = 1 // Extended-size second box.
+        "mdat".toByteArray(Charsets.US_ASCII).copyInto(header, 12)
+        val declaredSize = Long.MAX_VALUE - 3L
+        for (index in 0 until 8) {
+            header[16 + index] = (declaredSize ushr ((7 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, _ ->
+            if (offset == 0L) header else throw AssertionError("box walk overflowed its validated header")
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(Long.MAX_VALUE, fetch)
+        }
+    }
+
+    @Test
     fun decryptsWholeFile() {
         for (info in Info.entries) {
             val s = TestFile(info)

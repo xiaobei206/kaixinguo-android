@@ -1556,6 +1556,7 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
     val player = LocalModel.current.player
     val video = player.video
     var dragged by remember { mutableStateOf<Float?>(null) } // where a drag is, as a fraction
+    var clearDraggedJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var at by remember { mutableDoubleStateOf(0.0) }
     var position by remember { mutableDoubleStateOf(0.0) }
     var total by remember { mutableDoubleStateOf(0.0) }
@@ -1596,6 +1597,8 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
                 if (total <= 0) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    clearDraggedJob?.cancel()
+                    clearDraggedJob = null
                     down.consume()
                     hud.controlsPinned = true
                     try {
@@ -1609,9 +1612,11 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
                         val f = dragged ?: return@awaitEachGesture
                         video.seek(f * total)
                         // Keeps the bar there until the video has moved.
-                        scope.launch {
+                        clearDraggedJob?.cancel()
+                        clearDraggedJob = scope.launch {
                             delay(400)
                             dragged = null
+                            clearDraggedJob = null
                         }
                     } finally {
                         hud.controlsPinned = false
@@ -1755,9 +1760,9 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
         StatsTextRow("Decoder", decoder)
         StatsTextRow("播放器", "Media3 ExoPlayer")
         StatsTextRow("视频内存缓存", "${cacheStats.memoryCachedEpisodes} 集 · $cacheMemory")
-        StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, sweepPosition.floatValue)
-        StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, sweepPosition.floatValue)
-        StatsGraphRow("Buffer Health", buffer, graphHistory.value, StatsGraphKind.BUFFER, sweepPosition.floatValue)
+        StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, { sweepPosition.floatValue })
+        StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, { sweepPosition.floatValue })
+        StatsGraphRow("Buffer Health", buffer, graphHistory.value, StatsGraphKind.BUFFER, { sweepPosition.floatValue })
         StatsTextRow("Dropped Frames", snapshot.droppedFrames.toString())
     }
 }
@@ -1802,7 +1807,7 @@ private fun StatsGraphRow(
     value: String,
     samples: List<PlaybackStatsSample>,
     kind: StatsGraphKind,
-    sweepPosition: Float,
+    sweepPosition: () -> Float,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = 0.83f), fontSize = 9.sp, modifier = Modifier.width(112.dp), maxLines = 1)
@@ -1935,7 +1940,7 @@ private fun StatsGraphRow(
                 }
             }
 
-            val cursor = (sweepPosition % count.toFloat()).coerceIn(0f, count.toFloat())
+            val cursor = (sweepPosition() % count.toFloat()).coerceIn(0f, count.toFloat())
             val cursorWidth = 1.3.dp.toPx()
             val cursorX = (cursor / count) * size.width
             val safeCursorX = cursorX.coerceIn(0f, (size.width - cursorWidth).coerceAtLeast(0f))
