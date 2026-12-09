@@ -256,21 +256,8 @@ object PlaybackDiagnostics : TransferListener {
     }
 
     private fun requestDescription(spec: DataSpec): String {
-        val methodValue = readProperty(spec, "httpMethod")
-        val method = when ((methodValue as? Number)?.toInt()) {
-            1 -> "GET"
-            2 -> "POST"
-            3 -> "HEAD"
-            else -> readProperty(spec, "httpMethodString")?.toString() ?: "HTTP"
-        }
-        return "${method} ${sanitizeUri(spec.uri)} range=${spec.position}+${spec.length}"
+        return "\${spec.httpMethodString} \${sanitizeUri(spec.uri)} range=\${spec.position}+\${spec.length}"
     }
-
-    private fun readProperty(target: Any, name: String): Any? = runCatching {
-        val suffix = name.replaceFirstChar { it.uppercase() }
-        target.javaClass.methods.firstOrNull { it.name == "get$suffix" && it.parameterCount == 0 }?.invoke(target)
-            ?: target.javaClass.fields.firstOrNull { it.name == name }?.get(target)
-    }.getOrNull()
 
     private fun sanitizeUri(uri: Uri): String {
         val scheme = uri.scheme ?: "unknown"
