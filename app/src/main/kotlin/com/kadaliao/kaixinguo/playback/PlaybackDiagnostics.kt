@@ -256,7 +256,7 @@ object PlaybackDiagnostics : TransferListener {
     }
 
     private fun requestDescription(spec: DataSpec): String {
-        return "\${spec.httpMethodString} \${sanitizeUri(spec.uri)} range=\${spec.position}+\${spec.length}"
+        return "${spec.httpMethodString} ${sanitizeUri(spec.uri)} range=${spec.position}+${spec.length}"
     }
 
     private fun sanitizeUri(uri: Uri): String {
