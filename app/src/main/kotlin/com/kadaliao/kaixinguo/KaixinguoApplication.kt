@@ -19,7 +19,10 @@ import com.kadaliao.kaixinguo.playback.StreamRegistry
 import com.kadaliao.kaixinguo.ui.Router
 import dev.openhongguo.ClientOptions
 import dev.openhongguo.OpenhongguoClient
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -41,6 +44,7 @@ class KaixinguoApplication : Application() {
     val router = Router()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    @OptIn(FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -71,7 +75,12 @@ class KaixinguoApplication : Application() {
                 // goes to disk as it changes, so the next launch finds it
                 // however this one ends.
                 router.restore(m.lastSession)
-                scope.launch { snapshotFlow { router.saveTo(m.session()) }.collect(m::saveSession) }
+                scope.launch {
+                    snapshotFlow { router.saveTo(m.session()) }
+                        .distinctUntilChanged()
+                        .debounce(300)
+                        .collect(m::saveSession)
+                }
                 observeNetworkMode(m)
             }
         } catch (e: Exception) {
