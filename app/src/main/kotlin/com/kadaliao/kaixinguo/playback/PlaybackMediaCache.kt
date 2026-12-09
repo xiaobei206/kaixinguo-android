@@ -110,8 +110,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val networkBytes = AtomicLong()
     private val prefetchedBytes = AtomicLong()
 
-    private val diskTrimExecutor = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "kaixinguo-disk-cache-trim").apply { isDaemon = true }
+    private val cacheMaintenanceExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "kaixinguo-cache-maintenance").apply { isDaemon = true }
     }
     private val diskTrimRequestVersion = AtomicLong()
     private val diskTrimWorkerRunning = AtomicBoolean(false)
@@ -139,16 +139,22 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         evictor.updateMaxBytes(config.diskLimitMiB.toLong() * MIB)
         diskError = ""
         if (config.diskMode == DiskCacheMode.OFF) diskWriteUntilElapsedMs = 0L
-        synchronized(memoryLock) {
-            trimMemoryLocked(effectiveMemoryBudgetLocked())
-        }
+        scheduleMemoryTrim()
         if (diskCacheDelegate.isInitialized()) scheduleDiskTrim(diskCacheDelegate.value)
+    }
+
+    private fun scheduleMemoryTrim() {
+        cacheMaintenanceExecutor.execute {
+            synchronized(memoryLock) {
+                trimMemoryLocked(effectiveMemoryBudgetLocked())
+            }
+        }
     }
 
     private fun scheduleDiskTrim(cache: Cache) {
         diskTrimRequestVersion.incrementAndGet()
         if (!diskTrimWorkerRunning.compareAndSet(false, true)) return
-        diskTrimExecutor.execute {
+        cacheMaintenanceExecutor.execute {
             var processedVersion = -1L
             try {
                 while (true) {
