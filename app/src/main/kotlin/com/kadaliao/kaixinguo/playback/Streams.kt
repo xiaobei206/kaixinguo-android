@@ -121,7 +121,14 @@ class StreamSource(
     /** Prefetch a bounded body prefix into shared RAM, or into RAM+disk when disk caching is active. */
     fun prefetchBody(maxBytes: Long, priority: Int): Long {
         val fileInfo = prepare()
-        val allowance = if (maxBytes > 0) maxBytes else mediaCache.availableMemoryBytes()
+        val allowance = if (maxBytes > 0) {
+            maxBytes
+        } else if (mediaCache.canUseDiskCache()) {
+            // With a working disk cache, zero means finish the whole episode body.
+            fileInfo.size
+        } else {
+            mediaCache.availableMemoryBytes()
+        }
         val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
         val source = sources[good.coerceIn(0, sources.lastIndex)]
