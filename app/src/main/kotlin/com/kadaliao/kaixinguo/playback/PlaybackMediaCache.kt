@@ -50,7 +50,7 @@ private fun canonicalMediaCacheKey(raw: String): String = runCatching {
     } else {
         val builder = uri.buildUpon().clearQuery().encodedFragment(null)
         names
-            .filterNot { it.lowercase() in transientParameters }
+            .filterNot { it.lowercase() in transientMediaQueryParameters }
             .sorted()
             .forEach { name ->
                 uri.getQueryParameters(name).forEach { value -> builder.appendQueryParameter(name, value) }
