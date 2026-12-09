@@ -101,6 +101,7 @@ fun interface Streams {
     fun shouldPrefetchMediaBody(): Boolean = false
     fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
     fun releaseMemory(uri: String) {}
+    fun demoteMemory(uri: String) {}
     fun noteNetworkTrouble() {}
     fun stats(): PlaybackLabStats = PlaybackLabStats()
 }
@@ -446,6 +447,7 @@ class Player internal constructor(
             if (previousEpisode != episodeId) {
                 playedStreamUris.remove(previousEpisode)
                 playedStreamUris[previousEpisode] = previousUri
+                streams.demoteMemory(previousUri)
             } else {
                 // A different quality/source for the same episode replaces its old RAM namespace.
                 streams.releaseMemory(previousUri)
