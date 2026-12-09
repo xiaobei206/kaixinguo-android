@@ -13,7 +13,12 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+private val sharedStoreWriter = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "kaixinguo-store").apply { isDaemon = true }
+}
 
 /**
  * JSONFile keeps a value in a JSON file. The value itself belongs to its
@@ -25,7 +30,7 @@ class JSONFile<T : Any>(
     private val encode: (T) -> String,
     private val decode: (String) -> T,
 ) {
-    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "kaixinguo-store").apply { isDaemon = true } }
+    private val writer = sharedStoreWriter
     private val pending = AtomicReference<T?>(null)
 
     /**
@@ -50,6 +55,11 @@ class JSONFile<T : Any>(
     /** Waits until every value saved so far is on disk, as the app goes to the background. */
     fun flush() {
         writer.submit {}.get()
+    }
+
+    /** Waits at most [timeoutMs] for writes already queued; suitable for Activity.onStop. */
+    fun flush(timeoutMs: Long) {
+        runCatching { writer.submit {}.get(timeoutMs, TimeUnit.MILLISECONDS) }
     }
 
     private fun write(x: T) {
@@ -91,6 +101,8 @@ class JSONStore<T>(
     fun save(list: List<T>) = json.save(list)
 
     fun flush() = json.flush()
+
+    fun flush(timeoutMs: Long) = json.flush(timeoutMs)
 }
 
 /** Go's zero time, which the macOS app writes for a time it never set. */
