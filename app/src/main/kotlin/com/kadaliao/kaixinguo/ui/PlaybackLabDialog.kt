@@ -368,7 +368,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("每集正文预取上限", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
-                            Text(if (draft.prefetchLimitMiB == 0) "按可用 RAM 尽量整集" else "${draft.prefetchLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                            Text(if (draft.prefetchLimitMiB == 0) "尽量整集" else "${draft.prefetchLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
                         }
                         Text("范围 0–1024 MiB。0 表示闪存可用时尽量缓存整集；闪存关闭或不可用时，预取量仍受当前 RAM 预算限制。缓存保留原始字节，播放时才按 CENC 文件偏移解密。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         Slider(
