@@ -57,8 +57,9 @@ private val LabText = Color(0xFFF4F0E7)
 /** A full-height, black-and-gold controller for the playback settings that are already wired. */
 @Composable
 fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
-    var draft by remember(model) { mutableStateOf(model.playbackLab.config) }
-    val active = model.playbackLab.config
+    var editingWifi by remember(model) { mutableStateOf(model.playbackLab.isWifi) }
+    var draft by remember(model) { mutableStateOf(model.playbackLab.configFor(model.playbackLab.isWifi)) }
+    val active = model.playbackLab.configFor(editingWifi)
     val dirty = draft != active
     val player = model.player
     var stats by remember { mutableStateOf(model.playbackLabStats()) }
@@ -92,6 +93,47 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Divider(color = Color(0xFF39332A))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(false, true).forEach { wifi ->
+                        val selected = editingWifi == wifi
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable {
+                                editingWifi = wifi
+                                draft = model.playbackLab.configFor(wifi)
+                            },
+                            shape = RoundedCornerShape(13.dp),
+                            color = if (selected) Color(0xFF292315) else LabPanel,
+                            border = BorderStroke(1.dp, if (selected) LabGold else Color(0xFF363636)),
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    if (wifi) "Wi-Fi 模式" else "移动数据模式",
+                                    color = if (selected) LabGold else LabText,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (wifi) "可提前缓存更多集" else "控制流量与回看缓存",
+                                    color = LabMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    if (editingWifi == model.playbackLab.isWifi) {
+                        "当前网络：${if (model.playbackLab.isWifi) "Wi-Fi" else "非 Wi-Fi"} · 正在编辑生效配置"
+                    } else {
+                        "当前网络：${if (model.playbackLab.isWifi) "Wi-Fi" else "非 Wi-Fi"} · 修改只保存到另一种网络"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LabMuted,
+                )
+                Spacer(Modifier.height(4.dp))
                 Column(
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -105,8 +147,8 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         val selected = draft.profileId == preset.id && !dirty
                         Surface(
                             modifier = Modifier.fillMaxWidth().clickable {
-                                model.applyPlaybackLabPreset(preset)
-                                draft = model.playbackLab.config
+                                model.applyPlaybackLabPreset(preset, editingWifi)
+                                draft = model.playbackLab.configFor(editingWifi)
                             },
                             shape = RoundedCornerShape(18.dp),
                             color = if (selected) Color(0xFF292315) else LabPanel,
@@ -227,6 +269,32 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         )
                     }
 
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("已播放缓存保留", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text(
+                                if (draft.backCacheEpisodes == 0) "不限集数" else "${draft.backCacheEpisodes} 集",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LabGold,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            "移动数据建议保留最近 2 集；Wi-Fi 可设为不限。不限并不等于无限占用内存：达到 RAM 上限后，最老的缓存块仍会按 LRU 淘汰。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LabMuted,
+                        )
+                        Slider(
+                            value = draft.backCacheEpisodes.toFloat(),
+                            onValueChange = {
+                                draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, backCacheEpisodes = it.roundToInt())
+                            },
+                            valueRange = 0f..50f,
+                            steps = 49,
+                            colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)),
+                        )
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("内部存储缓存", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
                         Text("闪存策略", style = MaterialTheme.typography.titleMedium, color = LabText)
@@ -267,7 +335,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text("预热后续媒体正文", style = MaterialTheme.typography.titleMedium, color = LabText)
-                            Text("开启后会主动预取后续媒体正文。默认方案只放入 RAM，闪存仍仅在网络异常后按需介入；流畅优化使用 RAM＋闪存，旗舰方案只使用 RAM。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                            Text("开启后会预缓存后续集的实际视频正文，不只是播放地址。Wi-Fi 可提前下载 20–30 集；是否写入闪存取决于上面的闪存策略。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         }
                         Switch(
                             checked = draft.mediaPrefetchEnabled,
@@ -277,10 +345,32 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("后续正文缓存集数", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text("${draft.mediaPrefetchDepth} 集", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            "范围 0–50 集。0 表示不提前下载正文；只预缓存当前集之后的剧集，独立于前面的资源预热深度。RAM 受内存上限控制，闪存受内部存储上限控制。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LabMuted,
+                        )
+                        Slider(
+                            enabled = draft.mediaPrefetchEnabled,
+                            value = draft.mediaPrefetchDepth.toFloat(),
+                            onValueChange = {
+                                draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, mediaPrefetchDepth = it.roundToInt())
+                            },
+                            valueRange = 0f..50f,
+                            steps = 49,
+                            colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)),
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("每集正文预取上限", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
                             Text(if (draft.prefetchLimitMiB == 0) "按可用 RAM 尽量整集" else "${draft.prefetchLimitMiB} MiB", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("范围 0–1024 MiB。0 表示由当前有效内存预算决定预取量；缓存保留原始字节，播放时才按 CENC 文件偏移解密。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text("范围 0–1024 MiB。0 表示闪存可用时尽量缓存整集；闪存关闭或不可用时，预取量仍受当前 RAM 预算限制。缓存保留原始字节，播放时才按 CENC 文件偏移解密。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         Slider(
                             value = draft.prefetchLimitMiB.toFloat(),
                             onValueChange = {
@@ -336,16 +426,16 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                 ) {
                     TextButton(
                         onClick = {
-                            model.applyPlaybackLabPreset(PlaybackLabPreset.DEFAULT)
-                            draft = model.playbackLab.config
+                            model.applyPlaybackLabPreset(PlaybackLabPreset.DEFAULT, editingWifi)
+                            draft = model.playbackLab.configFor(editingWifi)
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = LabMuted),
                     ) { Text("恢复默认") }
                     Spacer(Modifier.weight(1f))
                     Button(
                         onClick = {
-                            model.updatePlaybackLabConfig(draft)
-                            draft = model.playbackLab.config
+                            model.updatePlaybackLabConfig(draft, editingWifi)
+                            draft = model.playbackLab.configFor(editingWifi)
                         },
                         enabled = dirty,
                         colors = ButtonDefaults.buttonColors(
