@@ -47,6 +47,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -252,14 +253,9 @@ fun MineScreen() {
     var resetInProgress by remember { mutableStateOf(false) }
     var inbox by remember { mutableStateOf(emptyList<PhoneDiagnosticReport>()) }
     val scope = rememberCoroutineScope()
-    var lastTvHandoff by remember { mutableStateOf(TvHandoffResultRecord.load(context)) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            lastTvHandoff = TvHandoffResultRecord.load(context)
-            delay(1_200)
-        }
-    }
+    val lastTvHandoff by remember(context) {
+        TvHandoffResultRecord.observe(context)
+    }.collectAsState()
 
     Page(
         title = "我的",
