@@ -50,8 +50,8 @@ class StreamRegistry(
 
     override fun configure(config: PlaybackLabConfig) = mediaCache.configure(config)
     override fun shouldPrefetchMediaBody(): Boolean = mediaCache.shouldPrefetchMediaBody()
-    override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long =
-        get(uri)?.prefetchBody(maxBytes, priority) ?: 0L
+    override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int, storeInRam: Boolean): Long =
+        get(uri)?.prefetchBody(maxBytes, priority, storeInRam) ?: 0L
     override fun releaseMemory(uri: String) = mediaCache.releaseMemory(uri)
     override fun demoteMemory(uri: String) = mediaCache.demoteMemory(uri)
     override fun noteNetworkTrouble() = mediaCache.noteNetworkTrouble()
@@ -121,20 +121,20 @@ class StreamSource(
         throw last
     }
 
-    /** Prefetch a bounded body prefix into shared RAM, or into RAM+disk when disk caching is active. */
-    fun prefetchBody(maxBytes: Long, priority: Int): Long {
+    /** Prefetch a bounded body prefix into RAM and/or the configured disk cache. */
+    fun prefetchBody(maxBytes: Long, priority: Int, storeInRam: Boolean = true): Long {
         val fileInfo = prepare()
-        val allowance = if (maxBytes > 0) {
-            maxBytes
-        } else if (mediaCache.canUseDiskCache()) {
-            // With a working disk cache, zero means finish the whole episode body.
-            fileInfo.size
-        } else {
-            mediaCache.availableMemoryBytes()
-        }
+        val diskUsable = mediaCache.canUseDiskCache()
+        if (!storeInRam && !diskUsable) return 0L
+        val allowance = if (maxBytes > 0L) maxBytes else if (diskUsable) fileInfo.size else mediaCache.availableMemoryBytes()
         val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
         val source = sources[good.coerceIn(0, sources.lastIndex)]
+        val diskHasAll = diskUsable && mediaCache.isRangeFullyCachedOnDisk(source, 0L, count)
+        val ramHasAll = !storeInRam || mediaCache.isRangeFullyCachedInMemory(cacheKey, 0L, count)
+        if (diskHasAll && ramHasAll) return 0L
+        if (!diskUsable && mediaCache.isRangeFullyCachedInMemory(cacheKey, 0L, count)) return 0L
+
         val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
         var total = 0L
         try {
@@ -145,9 +145,9 @@ class StreamSource(
                 val n = ds.read(buffer, 0, minOf(buffer.size.toLong(), count - total).toInt())
                 if (n == C.RESULT_END_OF_INPUT) break
                 if (n <= 0) continue
-                val retained = mediaCache.storeMemory(cacheKey, total, buffer, 0, n, priority)
+                val retained = if (storeInRam) mediaCache.storeMemory(cacheKey, total, buffer, 0, n, priority) else n
                 total += n
-                if (retained < n && !mediaCache.canUseDiskCache()) break
+                if ((!storeInRam || retained < n) && !mediaCache.canUseDiskCache()) break
             }
             mediaCache.recordPrefetchedBytes(total)
             return total
