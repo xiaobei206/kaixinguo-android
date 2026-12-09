@@ -70,6 +70,53 @@ class PlaybackLabConfigTest {
     }
 
     @Test
+    fun legacySingleProfileMigratesToIndependentMobileAndWifiProfiles() {
+        val legacy = JSONObject()
+            .put("schemaVersion", 3)
+            .put("profileId", PlaybackLabPreset.DEFAULT.id)
+            .put("prewarmEnabled", true)
+            .put("delaySeconds", 9)
+            .put("resourceDepth", 1)
+            .put("ramLimitMiB", 128)
+            .put("diskModeId", DiskCacheMode.ON_DEMAND.id)
+            .put("diskLimitMiB", 1024)
+            .put("mediaPrefetchEnabled", false)
+            .put("prefetchLimitMiB", 128)
+
+        val settings = PlaybackLabSettings.fromJson(legacy)
+
+        assertEquals(2, settings.mobileConfig.backCacheEpisodes)
+        assertEquals(0, settings.mobileConfig.mediaPrefetchDepth)
+        assertEquals(5, settings.wifiConfig.resourceDepth)
+        assertEquals(30, settings.wifiConfig.mediaPrefetchDepth)
+        assertEquals(0, settings.wifiConfig.backCacheEpisodes)
+        assertEquals(DiskCacheMode.ACTIVE, settings.wifiConfig.diskMode)
+        assertEquals(0, settings.wifiConfig.prefetchLimitMiB)
+        assertEquals(512, settings.wifiConfig.ramLimitMiB)
+        assertEquals(4096, settings.wifiConfig.diskLimitMiB)
+    }
+
+    @Test
+    fun networkProfilesRoundTripIndependently() {
+        val mobile = PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT).copy(backCacheEpisodes = 2)
+        val wifi = PlaybackLabConfig.forPreset(PlaybackLabPreset.CUSTOM).copy(
+            profileId = PlaybackLabPreset.CUSTOM.id,
+            resourceDepth = 5,
+            diskModeId = DiskCacheMode.ACTIVE.id,
+            ramLimitMiB = 512,
+            diskLimitMiB = 4096,
+            mediaPrefetchEnabled = true,
+            mediaPrefetchDepth = 30,
+            backCacheEpisodes = 0,
+            prefetchLimitMiB = 0,
+        )
+        val restored = PlaybackLabSettings.fromJson(PlaybackLabSettings(mobile, wifi).toJson())
+
+        assertEquals(mobile, restored.mobileConfig)
+        assertEquals(wifi, restored.wifiConfig)
+    }
+
+    @Test
     fun previousOnDemandConfigsDoNotSuddenlyStartBodyPrefetching() {
         val legacyDefault = PlaybackLabConfig.fromJson(
             JSONObject()
