@@ -97,6 +97,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         config = next.normalized()
         diskError = ""
         if (config.diskMode == DiskCacheMode.OFF) diskWriteUntilElapsedMs = 0L
+        synchronized(memoryLock) {
+            trimMemoryLocked(effectiveMemoryBudgetLocked())
+        }
     }
 
     /** OFF bypasses cache; ON_DEMAND bypasses it until a network failure; ACTIVE reads and writes. */
@@ -265,6 +268,11 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 chunk.priority = if (chunkStart + RAM_CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
             }
         }
+    }
+
+    /** Forget stream activity metadata without deleting its reusable LRU bytes. */
+    fun forgetStream(uri: String) {
+        synchronized(memoryLock) { activeBands.remove(uri) }
     }
 
     fun releaseMemory(uri: String) {
