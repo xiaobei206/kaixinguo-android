@@ -128,14 +128,17 @@ class CencTest {
 
     @Test
     fun rejectsExtendedBoxSizeWithoutOverflowingOffset() {
-        val header = ByteArray(16)
-        header[3] = 1
-        "mdat".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        val header = ByteArray(24)
+        header[3] = 8 // A valid first box advances the next offset to eight.
+        "free".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        header[11] = 1 // Extended-size second box.
+        "mdat".toByteArray(Charsets.US_ASCII).copyInto(header, 12)
+        val declaredSize = Long.MAX_VALUE - 3L
         for (index in 0 until 8) {
-            header[8 + index] = (Long.MAX_VALUE ushr ((7 - index) * 8)).toByte()
+            header[16 + index] = (declaredSize ushr ((7 - index) * 8)).toByte()
         }
         val fetch = Fetch { offset, _ ->
-            if (offset == 0L) header else throw AssertionError("box walk offset overflowed")
+            if (offset == 0L) header else throw AssertionError("box walk overflowed its validated header")
         }
         assertThrows(CencException::class.java) {
             findMoov(Long.MAX_VALUE, fetch)
