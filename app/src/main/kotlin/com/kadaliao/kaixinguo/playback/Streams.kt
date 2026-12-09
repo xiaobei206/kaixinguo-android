@@ -39,7 +39,7 @@ class StreamRegistry(
         synchronized(this) {
             streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
             // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
-            while (streams.size > 12) {
+            while (streams.size > 64) {
                 val oldest = streams.keys.first()
                 streams.remove(oldest)
                 mediaCache.forgetStream(oldest)
@@ -60,6 +60,8 @@ class StreamRegistry(
         val source = get(uri) ?: throw IOException("下一集预读地址已失效")
         source.prepare()
     }
+
+    override fun isRegistered(uri: String): Boolean = synchronized(this) { streams[uri] != null }
 
     operator fun get(uri: String): StreamSource? = synchronized(this) { streams[uri] }
 
