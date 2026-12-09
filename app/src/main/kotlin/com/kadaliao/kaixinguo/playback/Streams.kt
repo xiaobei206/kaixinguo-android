@@ -53,6 +53,7 @@ class StreamRegistry(
     override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long =
         get(uri)?.prefetchBody(maxBytes, priority) ?: 0L
     override fun releaseMemory(uri: String) = mediaCache.releaseMemory(uri)
+    override fun demoteMemory(uri: String) = mediaCache.demoteMemory(uri)
     override fun noteNetworkTrouble() = mediaCache.noteNetworkTrouble()
     override fun stats(): PlaybackLabStats = mediaCache.snapshot()
 
