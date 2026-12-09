@@ -345,11 +345,11 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("后续正文缓存集数", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                            Text("额外正文缓存集数", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
                             Text("${draft.mediaPrefetchDepth} 集", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "范围 0–50 集。0 表示不提前下载正文；只预缓存当前集之后的剧集，独立于前面的资源预热深度。RAM 受内存上限控制，闪存受内部存储上限控制。",
+                            "范围 0–50 集，表示在前面的资源预热集数之外，再额外缓存多少集正文。0 表示不额外延伸；若开启正文预取，资源预热范围内仍会预取。RAM 和闪存分别受各自上限控制。",
                             style = MaterialTheme.typography.bodySmall,
                             color = LabMuted,
                         )
