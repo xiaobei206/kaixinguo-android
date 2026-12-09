@@ -32,19 +32,20 @@ import java.util.concurrent.atomic.AtomicLong
  * Signed CDN URLs often rotate their query credentials while the underlying MP4 path remains stable.
  * Remove only known authorization/expiry parameters from the disk-cache key; actual network URLs are untouched.
  */
+private val transientMediaQueryParameters = setOf(
+    "token", "access_token", "refresh_token", "signature", "sign", "sig",
+    "expires", "expire", "auth", "auth_key", "authorization", "credential",
+    "security-token", "hdnea", "__gda__",
+    "x-amz-signature", "x-amz-expires", "x-amz-credential", "x-amz-date", "x-amz-security-token",
+    "x-oss-signature", "x-oss-expires", "x-oss-credential", "x-oss-date", "x-oss-security-token",
+    "x-tos-signature", "x-tos-expires", "x-tos-credential", "x-tos-date", "x-tos-security-token",
+    "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
+)
+
 private fun canonicalMediaCacheKey(raw: String): String = runCatching {
     val uri = Uri.parse(raw)
-    val transientParameters = setOf(
-        "token", "access_token", "refresh_token", "signature", "sign", "sig",
-        "expires", "expire", "auth", "auth_key", "authorization", "credential",
-        "security-token", "hdnea", "__gda__",
-        "x-amz-signature", "x-amz-expires", "x-amz-credential", "x-amz-date", "x-amz-security-token",
-        "x-oss-signature", "x-oss-expires", "x-oss-credential", "x-oss-date", "x-oss-security-token",
-        "x-tos-signature", "x-tos-expires", "x-tos-credential", "x-tos-date", "x-tos-security-token",
-        "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
-    )
     val names = uri.queryParameterNames
-    if (names.none { it.lowercase() in transientParameters }) {
+    if (names.none { it.lowercase() in transientMediaQueryParameters }) {
         uri.buildUpon().encodedFragment(null).build().toString()
     } else {
         val builder = uri.buildUpon().clearQuery().encodedFragment(null)
@@ -131,6 +132,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         if (config.diskMode == DiskCacheMode.OFF) diskWriteUntilElapsedMs = 0L
         synchronized(memoryLock) {
             trimMemoryLocked(effectiveMemoryBudgetLocked())
+        }
+        if (diskCacheDelegate.isInitialized()) {
+            runCatching { evictor.trim(diskCacheDelegate.value) }
         }
     }
 
