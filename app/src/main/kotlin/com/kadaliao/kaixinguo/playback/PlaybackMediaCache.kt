@@ -5,6 +5,7 @@ package com.kadaliao.kaixinguo.playback
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSource
@@ -13,6 +14,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
@@ -25,6 +27,36 @@ import java.io.IOException
 import java.util.BitSet
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Signed CDN URLs often rotate their query credentials while the underlying MP4 path remains stable.
+ * Remove only known authorization/expiry parameters from the disk-cache key; actual network URLs are untouched.
+ */
+private fun canonicalMediaCacheKey(raw: String): String = runCatching {
+    val uri = Uri.parse(raw)
+    val transientParameters = setOf(
+        "token", "access_token", "refresh_token", "signature", "sign", "sig",
+        "expires", "expire", "auth", "auth_key", "authorization", "credential",
+        "security-token", "hdnea", "__gda__",
+        "x-amz-signature", "x-amz-expires", "x-amz-credential", "x-amz-date", "x-amz-security-token",
+        "x-oss-signature", "x-oss-expires", "x-oss-credential", "x-oss-date", "x-oss-security-token",
+        "x-tos-signature", "x-tos-expires", "x-tos-credential", "x-tos-date", "x-tos-security-token",
+        "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
+    )
+    val names = uri.queryParameterNames
+    if (names.none { it.lowercase() in transientParameters }) {
+        uri.buildUpon().encodedFragment(null).build().toString()
+    } else {
+        val builder = uri.buildUpon().clearQuery().encodedFragment(null)
+        names
+            .filterNot { it.lowercase() in transientParameters }
+            .sorted()
+            .forEach { name ->
+                uri.getQueryParameters(name).forEach { value -> builder.appendQueryParameter(name, value) }
+            }
+        builder.build().toString()
+    }
+}.getOrDefault(raw.substringBefore('#'))
 
 /**
  * Shared cache for raw media bytes, placed before CENC decryption.
@@ -118,6 +150,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                     val cache = diskCacheDelegate.value
                     CacheDataSource.Factory()
                         .setCache(cache)
+                        .setCacheKeyFactory(CacheKeyFactory { dataSpec ->
+                            dataSpec.key ?: canonicalMediaCacheKey(dataSpec.uri.toString())
+                        })
                         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                         .setUpstreamDataSourceFactory(measuredUpstream)
                         .setCacheWriteDataSinkFactory(
@@ -175,7 +210,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     fun cachedContentLength(key: String): Long? {
         if (!diskCacheDelegate.isInitialized()) return null
         return runCatching {
-            ContentMetadata.getContentLength(diskCacheDelegate.value.getContentMetadata(key))
+            ContentMetadata.getContentLength(diskCacheDelegate.value.getContentMetadata(canonicalMediaCacheKey(key)))
         }.getOrNull()?.takeIf { it > 0 }
     }
 
