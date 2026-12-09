@@ -38,8 +38,23 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val INSTALL_STATUS_PREFS = "update_install_status"
-    private const val TAG = "HongguoQuGuangUpdater"
+    private const val TAG = "KaixinguoUpdater"
+    private val safeApkNamePattern = Regex("""^kaixinguo-android-v[0-9]+(?:\.[0-9]+){2}-(?:arm64-v8a|armeabi-v7a|x86_64|universal)\.apk$""")
     private val liveInstallConfirmationIntents = ConcurrentHashMap<Int, Intent>()
+
+    private fun validateApkName(name: String): String {
+        require(safeApkNamePattern.matches(name)) { "更新包文件名无效" }
+        return name
+    }
+
+    private fun cleanOldApks(folder: File, keepName: String) {
+        folder.listFiles().orEmpty().forEach { file ->
+            val isApk = safeApkNamePattern.matches(file.name)
+            val isPartial = file.name.endsWith(".part") &&
+                safeApkNamePattern.matches(file.name.removeSuffix(".part"))
+            if (file.isFile && file.name != keepName && (isApk || isPartial)) runCatching { file.delete() }
+        }
+    }
 
     const val ACTION_INSTALL_STATE_CHANGED = "com.kadaliao.kaixinguo.UPDATE_INSTALL_STATE_CHANGED"
     const val EXTRA_INSTALL_STATUS = "install_status"
@@ -56,7 +71,7 @@ object AppUpdater {
             val name = asset.optString("name")
             val url = asset.optString("browser_download_url")
             if (name.endsWith("-update.json") && url.startsWith("https://")) metadataUrl = url
-            if (name.endsWith(".apk") && url.startsWith("https://")) downloadUrls[name] = url
+            if (safeApkNamePattern.matches(name) && url.startsWith("https://")) downloadUrls[name] = url
         }
         val url = metadataUrl ?: return@withContext null
         val metadata = getJson(url)
@@ -75,7 +90,7 @@ object AppUpdater {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name")
             val hash = asset.optString("sha256").lowercase()
-            if (name.endsWith(".apk") && hash.matches(Regex("[0-9a-f]{64}"))) {
+            if (safeApkNamePattern.matches(name) && hash.matches(Regex("[0-9a-f]{64}"))) {
                 byName[name] = hash to (downloadUrls[name] ?: "")
             }
         }
@@ -154,16 +169,20 @@ object AppUpdater {
      */
     suspend fun findVerifiedCachedApk(context: Context, info: UpdateInfo): File? =
         withContext(Dispatchers.IO) {
-            val target = File(File(context.cacheDir, "updates"), info.apkName)
+            val apkName = validateApkName(info.apkName)
+            val folder = File(context.cacheDir, "updates")
+            val target = File(folder, apkName)
             if (!target.isFile || target.length() <= 0L) return@withContext null
             if (!sha256(target).equals(info.sha256, ignoreCase = true)) {
                 target.delete()
                 return@withContext null
             }
+            cleanOldApks(folder, apkName)
             target
         }
 
-    internal fun mirrorApkUrl(apkName: String): String = "$APK_MIRROR_BASE$apkName"
+    internal fun mirrorApkUrl(apkName: String): String =
+        "$APK_MIRROR_BASE${validateApkName(apkName)}"
 
     /** Prefer the official GitHub release asset for external browser downloads, not the mirror. */
     internal fun browserDownloadUrl(info: UpdateInfo): String =
@@ -184,10 +203,11 @@ object AppUpdater {
 
     suspend fun download(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File =
         withContext(Dispatchers.IO) {
+            val apkName = validateApkName(info.apkName)
             findVerifiedCachedApk(context, info)?.let { return@withContext it }
             val folder = File(context.cacheDir, "updates").apply { mkdirs() }
-            val target = File(folder, info.apkName)
-            val partial = File(folder, info.apkName + ".part")
+            val target = File(folder, apkName)
+            val partial = File(folder, "$apkName.part")
             val urls = listOfNotNull(info.apkUrl, info.fallbackApkUrl)
                 .filter { it.isNotBlank() }
                 .distinct()
@@ -202,7 +222,7 @@ object AppUpdater {
                         connectTimeout = CONNECT_TIMEOUT_MS
                         readTimeout = READ_TIMEOUT_MS
                         instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", "HongguoQuGuang-Android")
+                        setRequestProperty("User-Agent", "Kaixinguo-Android")
                         setRequestProperty("Accept", "application/octet-stream")
                     }
                     connection.connect()
@@ -229,6 +249,7 @@ object AppUpdater {
                     check(actual.equals(info.sha256, ignoreCase = true)) { "安装包 SHA-256 校验失败，已取消安装" }
                     target.delete()
                     check(partial.renameTo(target)) { "无法保存已校验的安装包" }
+                    cleanOldApks(folder, apkName)
                     return@withContext target
                 } catch (e: CancellationException) {
                     partial.delete()
