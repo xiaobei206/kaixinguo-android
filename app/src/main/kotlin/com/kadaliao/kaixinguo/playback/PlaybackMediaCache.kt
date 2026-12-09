@@ -309,6 +309,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         }
     }
 
+    /** Older episodes become the first eviction candidates while the current stream stays hot. */
+    fun demoteMemory(uri: String) {
+        synchronized(memoryLock) {
+            chunks.forEach { (key, chunk) ->
+                if (key.uri == uri) chunk.priority = 1
+            }
+        }
+    }
+
     /** Forget stream activity metadata without deleting its reusable LRU bytes. */
     fun forgetStream(uri: String) {
         synchronized(memoryLock) { activeBands.remove(uri) }
