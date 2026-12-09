@@ -311,6 +311,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 effectiveMemoryBudgetLocked(),
                 memoryAllocatedBytes,
                 memoryCachedBytes,
+                chunks.keys.asSequence().map { it.uri }.distinct().count().toLong(),
             )
         }
         val initialized = diskCacheDelegate.isInitialized()
@@ -328,6 +329,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             memoryEffectiveBudgetBytes = ram[1],
             memoryAllocatedBytes = ram[2],
             memoryCachedBytes = ram[3],
+            memoryCachedEpisodes = ram[4].toInt(),
             memoryHitBytes = memoryHitBytes.get(),
             diskCacheInitialized = initialized,
             diskUsedBytes = diskUsed,
