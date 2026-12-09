@@ -99,7 +99,7 @@ data class PlaybackLabConfig(
     val mediaPrefetchEnabled: Boolean = false,
     /** 0 means: prefetch a full episode when disk caching is available, otherwise use the available RAM budget. */
     val prefetchLimitMiB: Int = 128,
-    /** Number of upcoming episode bodies to cache; independent of resource/header prewarming depth. */
+    /** Additional upcoming episode bodies to cache beyond the resource/header prewarming depth. */
     val mediaPrefetchDepth: Int = 0,
     /** Number of previously played episode streams to retain in RAM; 0 means keep until RAM LRU evicts them. */
     val backCacheEpisodes: Int = 2,
@@ -146,7 +146,7 @@ data class PlaybackLabConfig(
                 diskLimitMiB = p.diskLimitMiB,
                 mediaPrefetchEnabled = p.mediaPrefetchEnabled,
                 prefetchLimitMiB = p.prefetchLimitMiB,
-                mediaPrefetchDepth = if (p.mediaPrefetchEnabled) p.resourceDepth else 0,
+                mediaPrefetchDepth = 0,
                 backCacheEpisodes = 2,
             )
         }
@@ -173,10 +173,7 @@ data class PlaybackLabConfig(
                 diskLimitMiB = json.optInt("diskLimitMiB", base.diskLimitMiB),
                 mediaPrefetchEnabled = mediaPrefetchEnabled,
                 prefetchLimitMiB = json.optInt("prefetchLimitMiB", base.prefetchLimitMiB),
-                mediaPrefetchDepth = json.optInt(
-                    "mediaPrefetchDepth",
-                    if (mediaPrefetchEnabled) json.optInt("resourceDepth", base.resourceDepth) else 0,
-                ),
+                mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
                 backCacheEpisodes = json.optInt("backCacheEpisodes", base.backCacheEpisodes),
             ).normalized()
         }
@@ -230,10 +227,7 @@ private data class PlaybackLabSettings(
             // Migrate the previous single-profile settings without discarding the owner's choices.
             val legacy = PlaybackLabConfig.fromJson(json)
             val mobile = legacy.copy(
-                mediaPrefetchDepth = json.optInt(
-                    "mediaPrefetchDepth",
-                    if (legacy.mediaPrefetchEnabled) legacy.resourceDepth else 0,
-                ),
+                mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
                 backCacheEpisodes = json.optInt("backCacheEpisodes", 2),
             ).normalized()
             return PlaybackLabSettings(mobile, wifiDefaults(mobile))
