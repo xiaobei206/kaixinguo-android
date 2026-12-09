@@ -91,6 +91,9 @@ fun interface Streams {
     fun register(sources: List<String>, key: ByteArray?, cacheId: String): String =
         register(sources, key)
 
+    /** Whether a prewarmed stream URI is still registered and ready to be reused. */
+    fun isRegistered(uri: String): Boolean = true
+
     /** Warms the stream's size and encryption layout before the viewer switches to it. */
     fun prepare(uri: String) {}
 
@@ -414,11 +417,12 @@ class Player internal constructor(
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
         val warmedEntry = prefetchedStreams.remove(ep.id)
         val warmed = warmedEntry?.takeIf { it.result === r && it.quality == preferredQuality }
-        if (warmedEntry != null && warmed == null) streams.releaseMemory(warmedEntry.uri)
         val cacheId = "${sp.id}|${ep.id}|${lines(s)}|${s.codec}|${s.width}x${s.height}|${s.bitrate}"
-        val uri = warmed?.uri ?: streams.register(sources, key, cacheId)
+        val reusableWarm = warmed?.takeIf { streams.isRegistered(it.uri) }
+        val uri = reusableWarm?.uri ?: streams.register(sources, key, cacheId)
+        if (warmedEntry != null && warmedEntry.uri != uri) streams.releaseMemory(warmedEntry.uri)
         rememberActiveStream(ep.id, uri)
-        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
+        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${reusableWarm != null}" }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
         selectedCodec = s.codec
