@@ -174,6 +174,8 @@ data class PlaybackLabStats(
     val memoryEffectiveBudgetBytes: Long = 0,
     val memoryAllocatedBytes: Long = 0,
     val memoryCachedBytes: Long = 0,
+    /** Number of distinct episode streams with at least one byte retained in RAM. */
+    val memoryCachedEpisodes: Int = 0,
     val memoryHitBytes: Long = 0,
     val diskCacheInitialized: Boolean = false,
     val diskUsedBytes: Long = 0,
