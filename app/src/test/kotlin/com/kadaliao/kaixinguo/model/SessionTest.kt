@@ -230,4 +230,16 @@ class SessionTest {
         runTest { m = testModel(backgroundScope, dir = dir) }
         return m!!
     }
+    
+    @Test
+    fun highPlaybackSpeedsUpToFiveRoundTripThroughSession() {
+        for (rate in listOf(4.1f, 4.5f, 5f)) {
+            val saved = Session(speed = rate)
+            val restored = Session.fromJson(JSONObject(saved.toJson().toString()))
+            assertEquals(rate, restored.speed, 0.0001f)
+        }
+        val outOfRange = Session.fromJson(JSONObject("""{"speed":5.5}"""))
+        assertEquals(1f, outOfRange.speed, 0.0001f)
+    }
+
 }
