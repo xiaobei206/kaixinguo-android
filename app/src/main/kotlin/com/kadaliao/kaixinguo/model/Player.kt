@@ -447,6 +447,7 @@ class Player internal constructor(
                 streams.releaseMemory(previousUri)
             }
         }
+        playedStreamUris.remove(episodeId)
         activeStreamUri = uri
         activeStreamEpisodeId = episodeId
         prunePlayedStreamCache()
@@ -888,7 +889,7 @@ class Player internal constructor(
                             val limitBytes = config.prefetchLimitMiB.toLong() * (1024L * 1024L)
                             try {
                                 val readBytes = runInterruptible(Dispatchers.IO) {
-                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceAtLeast(1))
+                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceIn(1, 3))
                                 }
                                 if (readBytes > 0) {
                                     bodyPrefetchedCount++
