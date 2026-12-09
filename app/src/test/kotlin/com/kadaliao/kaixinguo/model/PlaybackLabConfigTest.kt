@@ -32,6 +32,8 @@ class PlaybackLabConfigTest {
             ramLimitMiB = 99999,
             diskLimitMiB = -50,
             prefetchLimitMiB = 9999,
+            mediaPrefetchDepth = 999,
+            backCacheEpisodes = -4,
         ).normalized()
 
         assertEquals(60, config.delaySeconds)
@@ -39,6 +41,8 @@ class PlaybackLabConfigTest {
         assertEquals(4096, config.ramLimitMiB)
         assertEquals(0, config.diskLimitMiB)
         assertEquals(1024, config.prefetchLimitMiB)
+        assertEquals(50, config.mediaPrefetchDepth)
+        assertEquals(0, config.backCacheEpisodes)
     }
 
     @Test
@@ -52,12 +56,17 @@ class PlaybackLabConfigTest {
             diskModeId = DiskCacheMode.ACTIVE.id,
             diskLimitMiB = 1536,
             mediaPrefetchEnabled = true,
-            prefetchLimitMiB = 256,
+            prefetchLimitMiB = 0,
+            mediaPrefetchDepth = 30,
+            backCacheEpisodes = 0,
         )
         val actual = PlaybackLabConfig.fromJson(JSONObject(expected.toJson().toString()))
 
         assertEquals(expected, actual)
         assertFalse(actual.prewarmEnabled)
+        assertEquals(30, actual.mediaPrefetchDepth)
+        assertEquals(0, actual.backCacheEpisodes)
+        assertEquals(0, actual.prefetchLimitMiB)
     }
 
     @Test
