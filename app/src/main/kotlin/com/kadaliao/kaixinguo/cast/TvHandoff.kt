@@ -7,6 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -88,7 +91,19 @@ data class TvHandoffResultRecord(
 ) {
     companion object {
         private const val PREFS = "tv_handoff_result"
+        private val resultFlow = MutableStateFlow<TvHandoffResultRecord?>(null)
+        private var resultFlowInitialized = false
 
+        @Synchronized
+        fun observe(context: Context): StateFlow<TvHandoffResultRecord?> {
+            if (!resultFlowInitialized) {
+                resultFlow.value = load(context)
+                resultFlowInitialized = true
+            }
+            return resultFlow.asStateFlow()
+        }
+
+        @Synchronized
         fun save(
             context: Context,
             deviceName: String,
@@ -115,6 +130,8 @@ data class TvHandoffResultRecord(
                 .putString("message", record.message)
                 .putLong("completed_at", record.completedAt)
                 .apply()
+            resultFlow.value = record
+            resultFlowInitialized = true
             return record
         }
 
