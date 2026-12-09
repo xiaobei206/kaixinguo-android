@@ -437,7 +437,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "HongguoQuGuang-Android")
+            setRequestProperty("User-Agent", "Kaixinguo-Android")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         }
@@ -454,7 +454,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "HongguoQuGuang-Android")
+            setRequestProperty("User-Agent", "Kaixinguo-Android")
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         }
