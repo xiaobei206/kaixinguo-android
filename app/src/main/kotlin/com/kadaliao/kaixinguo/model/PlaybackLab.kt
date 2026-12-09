@@ -97,8 +97,12 @@ data class PlaybackLabConfig(
     val diskModeId: String = DiskCacheMode.ON_DEMAND.id,
     val diskLimitMiB: Int = 1024,
     val mediaPrefetchEnabled: Boolean = false,
-    /** 0 means: prefetch as much as the current effective RAM budget permits. */
+    /** 0 means: prefetch a full episode when disk caching is available, otherwise use the available RAM budget. */
     val prefetchLimitMiB: Int = 128,
+    /** Additional upcoming episode bodies to cache beyond the resource/header prewarming depth. */
+    val mediaPrefetchDepth: Int = 0,
+    /** Number of previously played episode streams to retain in RAM; 0 means keep until RAM LRU evicts them. */
+    val backCacheEpisodes: Int = 2,
 ) {
     val profile: PlaybackLabPreset get() = PlaybackLabPreset.fromId(profileId)
     val diskMode: DiskCacheMode get() = DiskCacheMode.fromId(diskModeId)
@@ -111,10 +115,12 @@ data class PlaybackLabConfig(
         diskModeId = DiskCacheMode.fromId(diskModeId).id,
         diskLimitMiB = diskLimitMiB.coerceIn(0, 16 * 1024),
         prefetchLimitMiB = prefetchLimitMiB.coerceIn(0, 1024),
+        mediaPrefetchDepth = mediaPrefetchDepth.coerceIn(0, 50),
+        backCacheEpisodes = backCacheEpisodes.coerceIn(0, 50),
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 3)
+        .put("schemaVersion", 4)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
@@ -124,6 +130,8 @@ data class PlaybackLabConfig(
         .put("diskLimitMiB", diskLimitMiB)
         .put("mediaPrefetchEnabled", mediaPrefetchEnabled)
         .put("prefetchLimitMiB", prefetchLimitMiB)
+        .put("mediaPrefetchDepth", mediaPrefetchDepth)
+        .put("backCacheEpisodes", backCacheEpisodes)
 
     companion object {
         fun forPreset(preset: PlaybackLabPreset): PlaybackLabConfig {
@@ -138,6 +146,8 @@ data class PlaybackLabConfig(
                 diskLimitMiB = p.diskLimitMiB,
                 mediaPrefetchEnabled = p.mediaPrefetchEnabled,
                 prefetchLimitMiB = p.prefetchLimitMiB,
+                mediaPrefetchDepth = 0,
+                backCacheEpisodes = 2,
             )
         }
 
@@ -163,6 +173,8 @@ data class PlaybackLabConfig(
                 diskLimitMiB = json.optInt("diskLimitMiB", base.diskLimitMiB),
                 mediaPrefetchEnabled = mediaPrefetchEnabled,
                 prefetchLimitMiB = json.optInt("prefetchLimitMiB", base.prefetchLimitMiB),
+                mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
+                backCacheEpisodes = json.optInt("backCacheEpisodes", base.backCacheEpisodes),
             ).normalized()
         }
     }
@@ -174,6 +186,8 @@ data class PlaybackLabStats(
     val memoryEffectiveBudgetBytes: Long = 0,
     val memoryAllocatedBytes: Long = 0,
     val memoryCachedBytes: Long = 0,
+    /** Number of distinct episode streams with at least one byte retained in RAM. */
+    val memoryCachedEpisodes: Int = 0,
     val memoryHitBytes: Long = 0,
     val diskCacheInitialized: Boolean = false,
     val diskUsedBytes: Long = 0,
@@ -185,27 +199,91 @@ data class PlaybackLabStats(
     val diskError: String = "",
 )
 
+/** The mobile-data and Wi-Fi profiles are saved independently in the same local settings file. */
+internal data class PlaybackLabSettings(
+    val mobileConfig: PlaybackLabConfig,
+    val wifiConfig: PlaybackLabConfig,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("schemaVersion", 4)
+        .put("mobileConfig", mobileConfig.toJson())
+        .put("wifiConfig", wifiConfig.toJson())
+
+    companion object {
+        fun defaults(): PlaybackLabSettings {
+            val mobile = PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)
+            return PlaybackLabSettings(mobile, wifiDefaults(mobile))
+        }
+
+        fun fromJson(json: JSONObject): PlaybackLabSettings {
+            val mobileJson = json.optJSONObject("mobileConfig")
+            if (mobileJson != null) {
+                val mobile = PlaybackLabConfig.fromJson(mobileJson)
+                val wifi = json.optJSONObject("wifiConfig")?.let(PlaybackLabConfig::fromJson)
+                    ?: wifiDefaults(mobile)
+                return PlaybackLabSettings(mobile, wifi)
+            }
+
+            // Migrate the previous single-profile settings without discarding the owner's choices.
+            val legacy = PlaybackLabConfig.fromJson(json)
+            val mobile = legacy.copy(
+                mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
+                backCacheEpisodes = json.optInt("backCacheEpisodes", 2),
+            ).normalized()
+            return PlaybackLabSettings(mobile, wifiDefaults(mobile))
+        }
+
+        private fun wifiDefaults(previous: PlaybackLabConfig): PlaybackLabConfig =
+            previous.copy(
+                profileId = PlaybackLabPreset.CUSTOM.id,
+                prewarmEnabled = true,
+                delaySeconds = 5,
+                resourceDepth = 5,
+                ramLimitMiB = maxOf(previous.ramLimitMiB, 512),
+                diskModeId = DiskCacheMode.ACTIVE.id,
+                diskLimitMiB = maxOf(previous.diskLimitMiB, 4096),
+                mediaPrefetchEnabled = true,
+                prefetchLimitMiB = 0,
+                mediaPrefetchDepth = 30,
+                backCacheEpisodes = 0,
+            ).normalized()
+    }
+}
+
 /** Small JSON-backed store; writes are serialized away from the UI thread by JSONFile. */
 class PlaybackLabStore(dataDir: File) {
     private val storage = JSONFile(
         File(dataDir, "playback-lab.json"),
         encode = { it.toJson().toString() },
-        decode = { raw -> runCatching { PlaybackLabConfig.fromJson(JSONObject(raw)) }.getOrDefault(PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)) },
+        decode = { raw -> runCatching { PlaybackLabSettings.fromJson(JSONObject(raw)) }.getOrElse { PlaybackLabSettings.defaults() } },
     )
+    private val initial = storage.load() ?: PlaybackLabSettings.defaults()
 
-    var config by mutableStateOf(
-        (storage.load() ?: PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)).normalized(),
-    )
+    var mobileConfig by mutableStateOf(initial.mobileConfig)
+        private set
+    var wifiConfig by mutableStateOf(initial.wifiConfig)
+        private set
+    var isWifi by mutableStateOf(false)
         private set
 
-    fun applyPreset(preset: PlaybackLabPreset) {
-        if (preset == PlaybackLabPreset.CUSTOM) return
-        update(PlaybackLabConfig.forPreset(preset))
+    val config: PlaybackLabConfig get() = configFor(isWifi)
+
+    fun configFor(wifi: Boolean): PlaybackLabConfig = if (wifi) wifiConfig else mobileConfig
+
+    fun setNetworkMode(wifi: Boolean): Boolean {
+        if (isWifi == wifi) return false
+        isWifi = wifi
+        return true
     }
 
-    fun update(next: PlaybackLabConfig) {
+    fun applyPreset(preset: PlaybackLabPreset, forWifi: Boolean = isWifi) {
+        if (preset == PlaybackLabPreset.CUSTOM) return
+        update(PlaybackLabConfig.forPreset(preset), forWifi)
+    }
+
+    fun update(next: PlaybackLabConfig, forWifi: Boolean = isWifi) {
         val safe = next.normalized()
-        config = safe
-        storage.save(safe)
+        if (forWifi) wifiConfig = safe else mobileConfig = safe
+        storage.save(PlaybackLabSettings(mobileConfig, wifiConfig))
     }
 }

@@ -971,10 +971,9 @@ private fun PlayerOverlay() {
                         Button(onClick = player::retry) { Text("重试") }
                         if (player.hasNext) OutlinedButton(onClick = { player.step(1) }) { Text("下一集") }
                     }
-                    if (d?.canRefreshDevice == true) {
-                        OutlinedButton(onClick = player::retryWithFreshDevice) {
-                            Text("刷新匿名设备并重试")
-                        }
+                    // Keep manual recovery available even when error classification is inconclusive.
+                    OutlinedButton(onClick = player::retryWithFreshDevice) {
+                        Text("更新匿名身份并重试")
                     }
                 }
             }
@@ -1654,9 +1653,11 @@ private const val STATS_SAMPLE_COUNT = 40
 /** Live Stats for nerds panel. Each graph writes only at the moving sweep head. */
 @Composable
 private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
+    val model = LocalModel.current
     val video = LocalVideo.current
     val diagnostics = com.kadaliao.kaixinguo.playback.PlaybackDiagnostics
     var snapshot by remember { mutableStateOf(diagnostics.snapshot()) }
+    var cacheStats by remember(player.number) { mutableStateOf(model.playbackLabStats()) }
     var bufferSeconds by remember(player.number) { mutableFloatStateOf(0f) }
     val graphHistory = remember(player.number) {
         mutableStateOf(List(STATS_SAMPLE_COUNT) { PlaybackStatsSample() })
@@ -1669,6 +1670,7 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
         while (true) {
             val currentSnapshot = diagnostics.snapshot()
             snapshot = currentSnapshot
+            cacheStats = model.playbackLabStats()
             val current = video.exo.currentPosition
             val buffered = video.exo.bufferedPosition
             bufferSeconds = if (buffered >= current && buffered >= 0L) {
@@ -1740,6 +1742,12 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
         String.format(Locale.US, "%.0f KB/20s", netKb)
     }
     val buffer = String.format(Locale.US, "%.1f s", bufferSeconds)
+    val cacheMemory = String.format(
+        Locale.US,
+        "%.1f/%.0f MB",
+        cacheStats.memoryAllocatedBytes / (1024.0 * 1024.0),
+        cacheStats.memoryEffectiveBudgetBytes / (1024.0 * 1024.0),
+    )
 
     Column(
         modifier.widthIn(max = 370.dp).fillMaxWidth(0.96f)
@@ -1752,6 +1760,8 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
         StatsTextRow("Current / Optimal Res", "$currentRes$fps / $optimal")
         StatsTextRow("Codecs", codecs)
         StatsTextRow("Decoder", decoder)
+        StatsTextRow("播放器", "Media3 ExoPlayer")
+        StatsTextRow("视频内存缓存", "${cacheStats.memoryCachedEpisodes} 集 · $cacheMemory")
         StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, sweepPosition.floatValue)
         StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, sweepPosition.floatValue)
         StatsGraphRow("Buffer Health", buffer, graphHistory.value, StatsGraphKind.BUFFER, sweepPosition.floatValue)

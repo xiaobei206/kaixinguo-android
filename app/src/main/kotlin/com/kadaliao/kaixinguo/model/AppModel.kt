@@ -72,18 +72,29 @@ class AppModel(
 
     val player = Player(this, video, streams)
 
-    /** Applies a complete one-tap playback-lab profile and reschedules active prewarming. */
-    fun applyPlaybackLabPreset(preset: PlaybackLabPreset) {
-        playbackLab.applyPreset(preset)
-        streams.configure(playbackLab.config)
-        player.refreshPrewarmSettings()
+    /** Applies a one-tap profile to the selected network tab without changing the other profile. */
+    fun applyPlaybackLabPreset(preset: PlaybackLabPreset, forWifi: Boolean = playbackLab.isWifi) {
+        playbackLab.applyPreset(preset, forWifi)
+        if (forWifi == playbackLab.isWifi) {
+            streams.configure(playbackLab.config)
+            player.refreshPrewarmSettings()
+        }
     }
 
-    /** Saves a Geek-edited configuration and immediately makes its scheduling values effective. */
-    fun updatePlaybackLabConfig(config: PlaybackLabConfig) {
+    /** Saves a Geek-edited profile; only the profile matching the current network takes effect immediately. */
+    fun updatePlaybackLabConfig(config: PlaybackLabConfig, forWifi: Boolean = playbackLab.isWifi) {
         val safe = config.copy(profileId = PlaybackLabPreset.CUSTOM.id).normalized()
-        playbackLab.update(safe)
-        streams.configure(safe)
+        playbackLab.update(safe, forWifi)
+        if (forWifi == playbackLab.isWifi) {
+            streams.configure(playbackLab.config)
+            player.refreshPrewarmSettings()
+        }
+    }
+
+    /** Activates the correct profile when Android reports a network-type change. */
+    fun updateNetworkMode(isWifi: Boolean) {
+        if (!playbackLab.setNetworkMode(isWifi)) return
+        streams.configure(playbackLab.config)
         player.refreshPrewarmSettings()
     }
 

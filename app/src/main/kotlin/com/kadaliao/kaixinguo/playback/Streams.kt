@@ -26,17 +26,23 @@ class StreamRegistry(
     private val http: DataSource.Factory,
     private val mediaCache: PlaybackMediaCache,
 ) : Streams {
-    private val streams = LinkedHashMap<String, StreamSource>()
+    private val streams = LinkedHashMap<String, StreamSource>(16, 0.75f, true)
 
-    override fun register(sources: List<String>, key: ByteArray?): String {
-        val uri = "$SCHEME://episode/${UUID.randomUUID()}.mp4"
+    override fun register(sources: List<String>, key: ByteArray?): String =
+        register(sources, key, UUID.randomUUID().toString())
+
+    override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(cacheId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
             streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
-            // Up to five upcoming streams plus active and recently used items.
-            while (streams.size > 12) {
+            // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
+            while (streams.size > 64) {
                 val oldest = streams.keys.first()
                 streams.remove(oldest)
-                mediaCache.releaseMemory(oldest)
+                mediaCache.forgetStream(oldest)
             }
         }
         return uri
@@ -47,6 +53,7 @@ class StreamRegistry(
     override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long =
         get(uri)?.prefetchBody(maxBytes, priority) ?: 0L
     override fun releaseMemory(uri: String) = mediaCache.releaseMemory(uri)
+    override fun demoteMemory(uri: String) = mediaCache.demoteMemory(uri)
     override fun noteNetworkTrouble() = mediaCache.noteNetworkTrouble()
     override fun stats(): PlaybackLabStats = mediaCache.snapshot()
 
@@ -54,6 +61,8 @@ class StreamRegistry(
         val source = get(uri) ?: throw IOException("下一集预读地址已失效")
         source.prepare()
     }
+
+    override fun isRegistered(uri: String): Boolean = synchronized(this) { streams[uri] != null }
 
     operator fun get(uri: String): StreamSource? = synchronized(this) { streams[uri] }
 
@@ -115,7 +124,14 @@ class StreamSource(
     /** Prefetch a bounded body prefix into shared RAM, or into RAM+disk when disk caching is active. */
     fun prefetchBody(maxBytes: Long, priority: Int): Long {
         val fileInfo = prepare()
-        val allowance = if (maxBytes > 0) maxBytes else mediaCache.availableMemoryBytes()
+        val allowance = if (maxBytes > 0) {
+            maxBytes
+        } else if (mediaCache.canUseDiskCache()) {
+            // With a working disk cache, zero means finish the whole episode body.
+            fileInfo.size
+        } else {
+            mediaCache.availableMemoryBytes()
+        }
         val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
         val source = sources[good.coerceIn(0, sources.lastIndex)]

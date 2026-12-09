@@ -87,6 +87,13 @@ interface Video {
 fun interface Streams {
     fun register(sources: List<String>, key: ByteArray?): String
 
+    /** Registers a stable episode/quality cache namespace so previously watched bytes can be reused. */
+    fun register(sources: List<String>, key: ByteArray?, cacheId: String): String =
+        register(sources, key)
+
+    /** Whether a prewarmed stream URI is still registered and ready to be reused. */
+    fun isRegistered(uri: String): Boolean = true
+
     /** Warms the stream's size and encryption layout before the viewer switches to it. */
     fun prepare(uri: String) {}
 
@@ -94,6 +101,7 @@ fun interface Streams {
     fun shouldPrefetchMediaBody(): Boolean = false
     fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
     fun releaseMemory(uri: String) {}
+    fun demoteMemory(uri: String) {}
     fun noteNetworkTrouble() {}
     fun stats(): PlaybackLabStats = PlaybackLabStats()
 }
@@ -249,6 +257,9 @@ class Player internal constructor(
     private val futures = HashMap<String, Future>()
     private var prefetchJob: Job? = null
     private var activeStreamUri: String? = null
+    private var activeStreamEpisodeId: String? = null
+    /** Previously played streams, oldest first; zero retention means the RAM LRU owns eviction. */
+    private val playedStreamUris = LinkedHashMap<String, String>()
     var prewarmStatus by mutableStateOf("待命")
         private set
     var prewarmEpisodes by mutableStateOf(emptyList<Int>())
@@ -405,11 +416,14 @@ class Player internal constructor(
         }
         val sources = mutableListOf(s.url.trim())
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
-        val warmed = prefetchedStreams.remove(ep.id)?.takeIf { it.result === r && it.quality == preferredQuality }
-        val uri = warmed?.uri ?: streams.register(sources, key)
-        activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
-        activeStreamUri = uri
-        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
+        val warmedEntry = prefetchedStreams.remove(ep.id)
+        val warmed = warmedEntry?.takeIf { it.result === r && it.quality == preferredQuality }
+        val cacheId = "${sp.id}|${ep.id}|${lines(s)}|${s.codec}|${s.width}x${s.height}|${s.bitrate}"
+        val reusableWarm = warmed?.takeIf { streams.isRegistered(it.uri) }
+        val uri = reusableWarm?.uri ?: streams.register(sources, key, cacheId)
+        if (warmedEntry != null && warmedEntry.uri != uri) streams.releaseMemory(warmedEntry.uri)
+        rememberActiveStream(ep.id, uri)
+        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${reusableWarm != null}" }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
         selectedCodec = s.codec
@@ -423,6 +437,36 @@ class Player internal constructor(
             uri, ep.id, series?.title.orEmpty(), "第 ${ep.number} 集", app.artwork(cover), cover,
             quality = quality, codec = s.codec, width = s.width, height = s.height, bitrate = s.bitrate.toLong(),
         )
+    }
+
+    /** Keeps recently played episode bytes for backward seeks while letting the configured RAM LRU do the rest. */
+    private fun rememberActiveStream(episodeId: String, uri: String) {
+        val previousUri = activeStreamUri
+        val previousEpisode = activeStreamEpisodeId
+        if (previousUri != null && previousEpisode != null && previousUri != uri) {
+            if (previousEpisode != episodeId) {
+                playedStreamUris.remove(previousEpisode)
+                playedStreamUris[previousEpisode] = previousUri
+                streams.demoteMemory(previousUri)
+            } else {
+                // A different quality/source for the same episode replaces its old RAM namespace.
+                streams.releaseMemory(previousUri)
+            }
+        }
+        playedStreamUris.remove(episodeId)
+        activeStreamUri = uri
+        activeStreamEpisodeId = episodeId
+        prunePlayedStreamCache()
+    }
+
+    private fun prunePlayedStreamCache() {
+        val keep = app.playbackLab.config.backCacheEpisodes
+        if (keep <= 0) return
+        while (playedStreamUris.size > keep) {
+            val oldest = playedStreamUris.entries.firstOrNull() ?: return
+            playedStreamUris.remove(oldest.key)
+            streams.releaseMemory(oldest.value)
+        }
     }
 
     /** Lets the episode go, as another starts; `keep` leaves it on screen, paused, until the next replaces it. */
@@ -450,6 +494,7 @@ class Player internal constructor(
 
     /** Cancels stale work and applies the current playback-lab scheduling settings. */
     fun refreshPrewarmSettings() {
+        prunePlayedStreamCache()
         prefetchJob?.cancel()
         prefetchJob = null
         prewarmEpisodes = emptyList()
@@ -800,7 +845,10 @@ class Player internal constructor(
                 }
 
                 val prepared = mutableListOf<Int>()
-                for (offset in 1..config.resourceDepth) {
+                var bodyPrefetchedCount = 0
+                val totalDepth = config.resourceDepth +
+                    if (config.mediaPrefetchEnabled) config.mediaPrefetchDepth else 0
+                for (offset in 1..totalDepth) {
                     if (!prewarmStillValid(sp, currentNumber, currentGen)) break
                     val nextNumber = currentNumber + offset
                     val next = sp.episode(nextNumber)
@@ -834,19 +882,23 @@ class Player internal constructor(
                         }
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
-                        val uri = streams.register(sources, key)
+                        val cacheId = "${sp.id}|${next.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
+                        val uri = streams.register(sources, key, cacheId)
                         runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
 
-                        if (config.mediaPrefetchEnabled && streams.shouldPrefetchMediaBody() &&
-                            prewarmStillValid(sp, currentNumber, currentGen)
+                        if (config.mediaPrefetchEnabled &&
+                            streams.shouldPrefetchMediaBody() && prewarmStillValid(sp, currentNumber, currentGen)
                         ) {
                             prewarmStatus = "正在预取第 $nextNumber 集媒体正文"
                             val limitBytes = config.prefetchLimitMiB.toLong() * (1024L * 1024L)
                             try {
                                 val readBytes = runInterruptible(Dispatchers.IO) {
-                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceAtLeast(1))
+                                    streams.prefetchMedia(uri, limitBytes, priority = (config.resourceDepth - offset + 2).coerceIn(1, 3))
                                 }
-                                if (readBytes > 0) debugLog { "prefetch: media body episode=${next.id} read=${readBytes}B" }
+                                if (readBytes > 0) {
+                                    bodyPrefetchedCount++
+                                    debugLog { "prefetch: media body episode=${next.id} read=${readBytes}B" }
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -855,13 +907,20 @@ class Player internal constructor(
                         }
 
                         if (prewarmStillValid(sp, currentNumber, currentGen) && !expired(result.playback)) {
-                            prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
-                            while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
-                                prefetchedStreams.remove(prefetchedStreams.keys.first())
+                            if (offset <= config.resourceDepth) {
+                                prefetchedStreams[next.id] = PrefetchedStream(result, preferredQuality, uri)
+                                while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
+                                    prefetchedStreams.remove(prefetchedStreams.keys.first())
+                                }
                             }
                             prepared += nextNumber
                             prewarmEpisodes = prepared.toList()
-                            prewarmStatus = "已准备 ${prepared.size} 集播放资源"
+                            prewarmStatus = when {
+                                offset > config.resourceDepth && config.mediaPrefetchEnabled ->
+                                    "正在预缓存第 ${nextNumber} 集正文（已处理 ${bodyPrefetchedCount} 集）"
+                                bodyPrefetchedCount > 0 -> "已准备 ${prepared.size} 集资源，正文缓存 ${bodyPrefetchedCount} 集"
+                                else -> "已准备 ${prepared.size} 集播放资源"
+                            }
                             debugLog { "prefetch: warmed episode=${next.id} quality=${stream.definition} encrypted=${key != null}" }
                         }
                     } catch (e: CancellationException) {
@@ -874,6 +933,8 @@ class Player internal constructor(
                 if (gen == currentGen && seriesID == sp.id && number == currentNumber) {
                     prewarmStatus = when {
                         prepared.isEmpty() -> "没有可预热的后续集"
+                        bodyPrefetchedCount > 0 ->
+                            "已准备 ${minOf(prepared.size, config.resourceDepth)} 集播放资源；后续正文缓存已处理 ${bodyPrefetchedCount} 集"
                         config.diskMode == DiskCacheMode.ON_DEMAND && !streams.shouldPrefetchMediaBody() ->
                             "已准备 ${prepared.size} 集资源；不主动下载正文，闪存只在网络异常后按需缓存"
                         else -> "已准备 ${prepared.size} 集播放资源"
