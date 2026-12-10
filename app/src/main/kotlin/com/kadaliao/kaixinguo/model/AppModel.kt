@@ -596,7 +596,10 @@ class AppModel(
             }
 
             try {
-                discovered += scanFollowUpReleaseCalendar()
+                val newSubscriptionNeedsCalendar = followUps.items.any {
+                    it.addedAt > followUps.lastAnnouncementScanAt
+                }
+                discovered += scanFollowUpReleaseCalendar(force = newSubscriptionNeedsCalendar)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -612,9 +615,9 @@ class AppModel(
         }
     }
 
-    private suspend fun scanFollowUpReleaseCalendar(): List<FollowUpNotice> {
+    private suspend fun scanFollowUpReleaseCalendar(force: Boolean = false): List<FollowUpNotice> {
         val now = Instant.now()
-        if (followUps.lastAnnouncementScanAt != zeroTime &&
+        if (!force && followUps.lastAnnouncementScanAt != zeroTime &&
             Duration.between(followUps.lastAnnouncementScanAt, now).toHours() < 6
         ) return emptyList()
 
