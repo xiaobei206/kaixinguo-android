@@ -145,6 +145,18 @@ class MainActivity : ComponentActivity() {
         val followUpModel = app.model
         if (followUpModel != null && followUpScanJob?.isActive != true) {
             followUpScanJob = lifecycleScope.launch {
+                // Re-check promptly when the viewer adds or removes a subscription.
+                // The observer and periodic loop are both children of the Activity lifecycle.
+                launch {
+                    var previous = followUpModel.followUps.items.map { it.seriesID to it.addedAt }
+                    snapshotFlow { followUpModel.followUps.items.map { it.seriesID to it.addedAt } }
+                        .collect { current ->
+                            if (current != previous) {
+                                previous = current
+                                followUpModel.scanFollowUps(force = true)
+                            }
+                        }
+                }
                 followUpModel.scanFollowUps()
                 while (isActive) {
                     delay(15 * 60 * 1000L)
