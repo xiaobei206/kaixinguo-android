@@ -38,7 +38,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
@@ -228,25 +230,42 @@ private fun About(series: Series) {
 private fun Actions(sp: SeriesPage, series: Series, wide: Boolean) {
     val model = LocalModel.current
     val saved = model.favorites.has(sp.id)
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (sp.episodes.isNotEmpty() && !sp.isBook) {
-            val r = model.resumePoint(sp)
-            Button(
-                onClick = { model.player.play(r.seriesID, r.number, r.start) },
-                modifier = (if (wide) Modifier else Modifier.weight(1f)).height(48.dp),
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (sp.episodes.isNotEmpty() && !sp.isBook) {
+                val r = model.resumePoint(sp)
+                Button(
+                    onClick = { model.player.play(r.seriesID, r.number, r.start) },
+                    modifier = (if (wide) Modifier else Modifier.weight(1f)).height(48.dp),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(r.label, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            OutlinedButton(
+                onClick = { model.favorites.toggle(Fav.of(Card.of(series))) },
+                modifier = Modifier.height(48.dp),
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Icon(if (saved) Icons.Filled.Star else Icons.Outlined.StarOutline, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text(r.label, fontWeight = FontWeight.SemiBold)
+                Text(if (saved) "已收藏" else "收藏", fontWeight = FontWeight.SemiBold)
             }
         }
+        val following = model.followUps.isFollowing(sp.id)
         OutlinedButton(
-            onClick = { model.favorites.toggle(Fav.of(Card.of(series))) },
-            modifier = Modifier.height(48.dp),
+            onClick = { model.toggleFollowUp(sp) },
+            modifier = (if (wide) Modifier else Modifier.fillMaxWidth()).height(48.dp),
         ) {
-            Icon(if (saved) Icons.Filled.Star else Icons.Outlined.StarOutline, contentDescription = null)
+            Icon(
+                if (following) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone,
+                contentDescription = null,
+            )
             Spacer(Modifier.width(6.dp))
-            Text(if (saved) "已收藏" else "收藏", fontWeight = FontWeight.SemiBold)
+            Text(
+                if (following) "已追更 · 上新后提醒" else "追更（上新后提醒）",
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
