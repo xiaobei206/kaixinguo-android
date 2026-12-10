@@ -163,7 +163,10 @@ fun App(model: AppModel, router: Router, covers: CoverStore, video: ExoVideo, in
                         onClick = {
                             val target = visibleNotices.firstOrNull()?.targetSeriesID
                             dismissAll()
-                            if (!target.isNullOrBlank()) router.open(Route.Series(target))
+                            if (!target.isNullOrBlank()) {
+                                model.player.leave()
+                                router.open(Route.Series(target))
+                            }
                         },
                     ) { Text("查看剧集") }
                 },
