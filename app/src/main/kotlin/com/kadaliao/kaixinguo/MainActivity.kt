@@ -54,6 +54,8 @@ import com.kadaliao.kaixinguo.update.UpdateUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -74,6 +76,7 @@ class MainActivity : ComponentActivity() {
     private var updateState by mutableStateOf<UpdateUiState?>(null)
     private var updateCheckInProgress = false
     private var updateJob: Job? = null
+    private var followUpScanJob: Job? = null
     private var pipWanted = false
     private var controller: ListenableFuture<MediaController>? = null
     private var installStateReceiverRegistered = false
@@ -139,6 +142,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val followUpModel = app.model
+        if (followUpModel != null && followUpScanJob?.isActive != true) {
+            followUpScanJob = lifecycleScope.launch {
+                followUpModel.scanFollowUps()
+                while (isActive) {
+                    delay(15 * 60 * 1000L)
+                    followUpModel.scanFollowUps()
+                }
+            }
+        }
         val awaiting = updateState as? UpdateUiState.AwaitingPermission
         if (awaiting != null && AppUpdater.canInstallPackages(this)) {
             startDownloadAndInstall(awaiting.info)
@@ -226,6 +239,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        followUpScanJob?.cancel()
+        followUpScanJob = null
         stopDiagnosticReceiver()
         super.onStop()
         controller?.let { MediaController.releaseFuture(it) }
