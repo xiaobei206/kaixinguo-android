@@ -58,7 +58,7 @@ class FollowUpsTest {
             nextLaunch.queueNotices(listOf(notice))
             nextLaunch.flush()
             assertTrue(nextLaunch.notices.isEmpty())
-            assertTrue(nextLaunch.removeBySeriesID("season-2"))
+            assertTrue(nextLaunch.removeBySeriesID("root-id"))
             nextLaunch.flush()
             assertTrue(FollowUps(folder).items.isEmpty())
         } finally {
