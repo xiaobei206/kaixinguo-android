@@ -21,6 +21,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * AppModel is the state the app shows. It belongs to the main thread: its
@@ -37,6 +42,9 @@ class AppModel(
     val history = History(dataDir)
     val favorites = Favorites(dataDir)
     val playbackLab = PlaybackLabStore(dataDir)
+    val followUps = FollowUps(dataDir)
+    private var followUpScanRunning = false
+    private var followUpLastScanStartedAt = 0L
 
     /** The cover's JPEG, when the app has it, for what the lock screen shows. */
     var artwork: (String) -> ByteArray? = { null }
@@ -395,6 +403,274 @@ class AppModel(
             for (se in seasons) seriesEntry(se.seriesId).seasons = seasons
             sp.seasons = seasons
         }
+    }
+
+    /** Adds or removes a local follow-up subscription for this whole drama. */
+    fun toggleFollowUp(sp: SeriesPage): Boolean {
+        val existing = followUps.findForSeries(sp.id)
+        if (existing != null) {
+            followUps.removeBySeriesID(existing.seriesID)
+            return false
+        }
+        val series = sp.series ?: return false
+        val knownSeasons = sp.seasons.orEmpty().map { season ->
+            FollowUpSeason(
+                seriesID = season.seriesId,
+                title = season.title,
+                number = season.index.takeIf { it > 0 } ?: followUpSeasonNumber(season.title) ?: 1,
+                episodeCount = season.episodeCount,
+            )
+        }.ifEmpty {
+            listOf(
+                FollowUpSeason(
+                    seriesID = sp.id,
+                    title = series.title,
+                    number = followUpSeasonNumber(series.title) ?: 1,
+                    episodeCount = series.episodeCount,
+                ),
+            )
+        }
+        val added = followUps.add(
+            FollowUp(
+                seriesID = sp.id,
+                title = series.title,
+                cover = series.coverUrl,
+                seasons = knownSeasons,
+                // The first scan establishes a baseline, avoiding alerts for seasons already in the catalogue.
+                initialized = false,
+            ),
+        )
+        if (added) scope.launch { scanFollowUps(force = true) }
+        return added
+    }
+
+    /**
+     * Scans a small batch only while the activity is foregrounded. Season lists
+     * are cheap first checks; broader title searches and the release calendar
+     * run less often to avoid needless anonymous catalogue requests.
+     */
+    suspend fun scanFollowUps(force: Boolean = false) {
+        if (followUpScanRunning || followUps.items.isEmpty()) return
+        val startedAt = System.currentTimeMillis()
+        if (!force && startedAt - followUpLastScanStartedAt < 2 * 60_000L) return
+        followUpLastScanStartedAt = startedAt
+        followUpScanRunning = true
+        followUps.scanning = true
+        val discovered = mutableListOf<FollowUpNotice>()
+        try {
+            // Oldest checks go first; changing lastCheckedAt rotates through larger lists over time.
+            val batch = followUps.items.sortedBy { it.lastCheckedAt }.take(5)
+            for (stored in batch) {
+                val current = followUps.items.firstOrNull { it.seriesID == stored.seriesID } ?: continue
+                val checkedAt = Instant.now()
+                val deepSearchDue = current.lastDeepSearchAt == zeroTime ||
+                    Duration.between(current.lastDeepSearchAt, checkedAt).toHours() >= 6
+                try {
+                    val album = attempt { catalog.seasons(current.seriesID) }.getOrNull()
+                    val observed = mutableListOf<FollowUpSeason>()
+                    if (album != null && album.seasons.isNotEmpty()) {
+                        observed += numberSeasons(album.seasons).map { season ->
+                            FollowUpSeason(
+                                seriesID = season.seriesId,
+                                title = season.title,
+                                number = season.index.takeIf { it > 0 } ?: followUpSeasonNumber(season.title) ?: 1,
+                                episodeCount = season.episodeCount.coerceAtLeast(0),
+                            )
+                        }
+                    } else {
+                        val series = attempt { catalog.getSeries(current.seriesID) }.getOrNull()
+                        if (series != null) {
+                            observed += FollowUpSeason(
+                                seriesID = series.id,
+                                title = series.title,
+                                number = followUpSeasonNumber(series.title) ?: 1,
+                                episodeCount = series.episodeCount.coerceAtLeast(0),
+                            )
+                        }
+                    }
+
+                    if (deepSearchDue) {
+                        val root = followUpRootTitle(current.title)
+                        if (root.isNotBlank()) {
+                            val search = attempt {
+                                catalog.search(root, SearchOptions(cursor = "", pageSize = 20, tab = "剧集"))
+                            }.getOrNull()
+                            search?.items.orEmpty().forEach { summary ->
+                                val number = followUpSeasonNumber(summary.title) ?: return@forEach
+                                if (number > 0 && followUpSameSeriesTitle(current.title, summary.title)) {
+                                    observed += FollowUpSeason(
+                                        seriesID = summary.id,
+                                        title = summary.title,
+                                        number = number,
+                                        episodeCount = summary.episodeCount.coerceAtLeast(0),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (observed.isEmpty()) {
+                        followUps.update(
+                            current.copy(
+                                lastCheckedAt = checkedAt,
+                                lastDeepSearchAt = if (deepSearchDue) checkedAt else current.lastDeepSearchAt,
+                            ),
+                        )
+                        continue
+                    }
+
+                    val previous = current.seasons.associateBy { it.seriesID }
+                    val merged = current.seasons.associateBy { it.seriesID }.toMutableMap()
+                    for (candidate in observed.distinctBy { it.seriesID }) {
+                        val old = previous[candidate.seriesID]
+                        if (!current.initialized) {
+                            // On the first successful pass, record what was already available without alarming.
+                            merged[candidate.seriesID] = if (old == null) candidate else candidate.copy(
+                                episodeCount = maxOf(old.episodeCount, candidate.episodeCount),
+                                title = candidate.title.ifBlank { old.title },
+                                number = candidate.number.takeIf { it > 0 } ?: old.number,
+                            )
+                        } else if (old == null) {
+                            if (candidate.number > current.maxSeasonNumber) {
+                                val seasonLabel = "第 ${candidate.number} 季"
+                                val message = if (candidate.episodeCount > 0) {
+                                    "${seasonLabel}已上线，共 ${candidate.episodeCount} 集"
+                                } else {
+                                    "发现${seasonLabel}，目前还没有可播放集数"
+                                }
+                                discovered += FollowUpNotice(
+                                    key = if (candidate.episodeCount > 0) "online:${candidate.seriesID}" else "season:${candidate.seriesID}:appeared",
+                                    rootSeriesID = current.seriesID,
+                                    targetSeriesID = candidate.seriesID,
+                                    title = candidate.title.ifBlank { current.title },
+                                    message = message,
+                                    createdAt = checkedAt,
+                                )
+                            }
+                            merged[candidate.seriesID] = candidate
+                        } else {
+                            if (candidate.episodeCount > old.episodeCount) {
+                                val seasonLabel = "第 ${candidate.number} 季"
+                                val key: String
+                                val message: String
+                                if (old.episodeCount <= 0 && candidate.episodeCount > 0) {
+                                    key = "online:${candidate.seriesID}"
+                                    message = "${seasonLabel}已上线，共 ${candidate.episodeCount} 集"
+                                } else {
+                                    key = "episodes:${candidate.seriesID}:${candidate.episodeCount}"
+                                    message = "${seasonLabel}新增剧集，目前共 ${candidate.episodeCount} 集"
+                                }
+                                discovered += FollowUpNotice(
+                                    key = key,
+                                    rootSeriesID = current.seriesID,
+                                    targetSeriesID = candidate.seriesID,
+                                    title = candidate.title.ifBlank { old.title.ifBlank { current.title } },
+                                    message = message,
+                                    createdAt = checkedAt,
+                                )
+                            }
+                            merged[candidate.seriesID] = candidate.copy(
+                                episodeCount = maxOf(old.episodeCount, candidate.episodeCount),
+                                title = candidate.title.ifBlank { old.title },
+                                number = candidate.number.takeIf { it > 0 } ?: old.number,
+                            )
+                        }
+                    }
+                    followUps.update(
+                        current.copy(
+                            seasons = merged.values.sortedWith(compareBy<FollowUpSeason> { it.number }.thenBy { it.seriesID }),
+                            initialized = true,
+                            lastCheckedAt = checkedAt,
+                            lastDeepSearchAt = if (deepSearchDue) checkedAt else current.lastDeepSearchAt,
+                        ),
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    debugLog { "follow-up scan failed for ${current.seriesID}: ${error.message}" }
+                    followUps.update(
+                        current.copy(
+                            lastCheckedAt = checkedAt,
+                            lastDeepSearchAt = if (deepSearchDue) checkedAt else current.lastDeepSearchAt,
+                        ),
+                    )
+                }
+            }
+
+            try {
+                discovered += scanFollowUpReleaseCalendar()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                debugLog { "follow-up calendar scan failed: ${error.message}" }
+            }
+            // Prefer the actionable scheduled-date notice over a generic "season appeared" notice for the same item.
+            val announced = discovered.filter { it.key.startsWith("preannounce:") }.map { it.targetSeriesID }.toSet()
+            val deliver = discovered.filterNot { it.key.endsWith(":appeared") && it.targetSeriesID in announced }
+            followUps.queueNotices(deliver)
+        } finally {
+            followUps.scanning = false
+            followUpScanRunning = false
+        }
+    }
+
+    private suspend fun scanFollowUpReleaseCalendar(): List<FollowUpNotice> {
+        val now = Instant.now()
+        if (followUps.lastAnnouncementScanAt != zeroTime &&
+            Duration.between(followUps.lastAnnouncementScanAt, now).toHours() < 6
+        ) return emptyList()
+
+        val today = todayKey()
+        val firstPage = attempt { catalog.newReleases(NewReleaseQuery(date = "", cursor = "")) }.getOrNull()
+            ?: return emptyList()
+        val pages = mutableListOf(firstPage)
+        val futureDates = firstPage.dates.filter { it > today }.distinct().sorted().take(7).ifEmpty {
+            val start = LocalDate.parse(today, DateTimeFormatter.BASIC_ISO_DATE)
+            (1L..7L).map { start.plusDays(it).format(DateTimeFormatter.BASIC_ISO_DATE) }
+        }
+        for (date in futureDates) {
+            val page = attempt { catalog.newReleases(NewReleaseQuery(date = date, cursor = "")) }.getOrNull()
+            if (page != null) pages += page
+        }
+
+        val found = mutableListOf<FollowUpNotice>()
+        val followed = followUps.items
+        for (release in pages.flatMap { it.items }.distinctBy { it.seriesId }) {
+            for (item in followed) {
+                val knownSeason = item.seasons.firstOrNull { it.seriesID == release.seriesId }
+                if (knownSeason == null && !followUpSameSeriesTitle(item.title, release.title)) continue
+                val number = followUpSeasonNumber(release.title) ?: knownSeason?.number
+                if (number == null || (knownSeason == null && number <= item.maxSeasonNumber)) continue
+                val label = "第 ${number} 季"
+                if (release.online) {
+                    // An already playable known season is not a newly discovered release.
+                    if (knownSeason?.episodeCount?.let { it > 0 } == true) continue
+                    found += FollowUpNotice(
+                        key = "online:${release.seriesId}",
+                        rootSeriesID = item.seriesID,
+                        targetSeriesID = release.seriesId,
+                        title = release.title.ifBlank { item.title },
+                        message = "${label}已上线，可以开始观看",
+                        createdAt = now,
+                    )
+                } else if (release.note.isNotBlank() || release.heat.isNotBlank()) {
+                    val detail = listOf(
+                        release.note.trim().ifBlank { "官方已发布上线预告" },
+                        release.heat.trim().takeIf { it.isNotEmpty() },
+                    ).filterNotNull().joinToString(" · ")
+                    found += FollowUpNotice(
+                        key = "preannounce:${release.seriesId}:${release.note.trim()}",
+                        rootSeriesID = item.seriesID,
+                        targetSeriesID = release.seriesId,
+                        title = release.title.ifBlank { item.title },
+                        message = "${label}：${detail}",
+                        createdAt = now,
+                    )
+                }
+            }
+        }
+        followUps.markAnnouncementScanAt(Instant.now())
+        return found.distinctBy { it.key }
     }
 
     /** The episode after episode n: the next of the season, else the first of the next season. */
