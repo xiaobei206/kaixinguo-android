@@ -34,7 +34,9 @@ import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.kadaliao.kaixinguo.covers.CoverStore
@@ -121,6 +124,54 @@ fun App(model: AppModel, router: Router, covers: CoverStore, video: ExoVideo, in
             }
         }
         BackHandler(enabled = !player.isPresented && router.canGoBack) { router.back() }
+
+        val pendingFollowUpNotices = model.followUps.notices
+        if (pendingFollowUpNotices.isNotEmpty()) {
+            val visibleNotices = pendingFollowUpNotices.take(5)
+            val dismissAll = { model.followUps.dismissNotices(pendingFollowUpNotices.map { it.key }) }
+            AlertDialog(
+                onDismissRequest = dismissAll,
+                title = {
+                    Text(
+                        if (pendingFollowUpNotices.size == 1) "追更有新消息"
+                        else "追更有新消息（${pendingFollowUpNotices.size} 项）",
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        visibleNotices.forEach { notice ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(notice.title, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    notice.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (pendingFollowUpNotices.size > visibleNotices.size) {
+                            Text(
+                                "另有 ${pendingFollowUpNotices.size - visibleNotices.size} 项变化",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val target = visibleNotices.firstOrNull()?.targetSeriesID
+                            dismissAll()
+                            if (!target.isNullOrBlank()) router.open(Route.Series(target))
+                        },
+                    ) { Text("查看剧集") }
+                },
+                dismissButton = {
+                    TextButton(onClick = dismissAll) { Text("知道了") }
+                },
+            )
+        }
     }
 }
 
