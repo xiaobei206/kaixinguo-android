@@ -71,6 +71,7 @@ import com.kadaliao.kaixinguo.model.dayLabel
 import com.kadaliao.kaixinguo.model.friendly
 import com.kadaliao.kaixinguo.model.todayKey
 import com.kadaliao.kaixinguo.MainActivity
+import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReceiver
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
 import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
 import kotlinx.coroutines.delay
@@ -432,16 +433,76 @@ fun MineScreen() {
                 if (inbox.isEmpty()) {
                     Text("还没有收到电视发送的诊断信息。请先开启“接收诊断”，并让手机与电视连接同一局域网。")
                 } else {
-                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                        items(inbox, key = { it.reportId }) { report ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                Text(report.sourceName, fontWeight = FontWeight.SemiBold)
-                                Text("${report.receivedAt} · ${report.sourceVersion}", style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = {
-                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("hongguoTV 播放诊断", report.report))
-                                    android.widget.Toast.makeText(context, "完整诊断已复制", android.widget.Toast.LENGTH_SHORT).show()
-                                }) { Text("复制完整诊断") }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                "共 ${inbox.size} 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(
+                                onClick = {
+                                    val cleared = PhoneDiagnosticReceiver.clearInbox(context)
+                                    inbox = PhoneDiagnosticReceiver.readInbox(context)
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "已清空 $cleared 条诊断信息",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            ) {
+                                Text("清空全部", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(inbox, key = { it.reportId }) { report ->
+                                Column(
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(report.sourceName, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "接收时间：${formatDiagnosticReceivedAt(report.receivedAt)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (report.sourceVersion.isNotBlank()) {
+                                                Text(
+                                                    "版本：${report.sourceVersion}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                val deleted = PhoneDiagnosticReceiver.deleteInboxReport(context, report.reportId)
+                                                inbox = PhoneDiagnosticReceiver.readInbox(context)
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    if (deleted) "已删除这条诊断信息" else "删除失败，记录可能已不存在",
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            },
+                                        ) {
+                                            Text("删除", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("hongguoTV 播放诊断", report.report))
+                                        android.widget.Toast.makeText(context, "完整诊断已复制", android.widget.Toast.LENGTH_SHORT).show()
+                                    }) { Text("复制完整诊断") }
+                                }
                             }
                         }
                     }

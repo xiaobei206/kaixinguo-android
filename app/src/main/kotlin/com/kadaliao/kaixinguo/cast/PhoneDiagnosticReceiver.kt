@@ -34,25 +34,48 @@ class PhoneDiagnosticReceiver(context: Context) {
         private const val MAX_REQUEST_BYTES = 256 * 1024
         private const val MAX_REPORT_CHARS = 220 * 1024
         private const val MAX_INBOX_ITEMS = 30
+        private val inboxLock = Any()
 
-        fun readInbox(context: Context): List<PhoneDiagnosticReport> {
-            val folder = File(context.applicationContext.filesDir, "diagnostic-inbox")
-            return folder.listFiles { file -> file.isFile && file.extension == "json" }
-                .orEmpty()
-                .mapNotNull { file ->
-                    runCatching {
-                        val json = JSONObject(file.readText(Charsets.UTF_8))
-                        PhoneDiagnosticReport(
-                            reportId = json.getString("reportId"),
-                            sourceName = json.optString("sourceName", "hongguoTV"),
-                            sourceVersion = json.optString("sourceVersion"),
-                            receivedAt = json.optString("receivedAt"),
-                            report = json.getString("report"),
-                        )
-                    }.getOrNull()
-                }
-                .sortedByDescending { it.receivedAt }
-        }
+        fun readInbox(context: Context): List<PhoneDiagnosticReport> =
+            synchronized(inboxLock) {
+                val folder = File(context.applicationContext.filesDir, "diagnostic-inbox")
+                folder.listFiles { file -> file.isFile && file.extension == "json" }
+                    .orEmpty()
+                    .mapNotNull { file ->
+                        runCatching {
+                            val json = JSONObject(file.readText(Charsets.UTF_8))
+                            PhoneDiagnosticReport(
+                                reportId = json.getString("reportId"),
+                                sourceName = json.optString("sourceName", "hongguoTV"),
+                                sourceVersion = json.optString("sourceVersion"),
+                                receivedAt = json.optString("receivedAt")
+                                    .ifBlank { Instant.ofEpochMilli(file.lastModified()).toString() },
+                                report = json.getString("report"),
+                            )
+                        }.getOrNull()
+                    }
+                    .sortedByDescending { it.receivedAt }
+            }
+
+        fun deleteInboxReport(context: Context, reportId: String): Boolean =
+            synchronized(inboxLock) {
+                val safeId = safeReportFileId(reportId)
+                if (safeId.isBlank()) return@synchronized false
+                val folder = File(context.applicationContext.filesDir, "diagnostic-inbox")
+                val target = File(folder, "$safeId.json")
+                target.isFile && target.delete()
+            }
+
+        fun clearInbox(context: Context): Int =
+            synchronized(inboxLock) {
+                val folder = File(context.applicationContext.filesDir, "diagnostic-inbox")
+                folder.listFiles { file -> file.isFile && file.extension == "json" }
+                    .orEmpty()
+                    .count { it.delete() }
+            }
+
+        private fun safeReportFileId(reportId: String): String =
+            reportId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)
     }
 
     private val app = context.applicationContext
@@ -175,43 +198,43 @@ class PhoneDiagnosticReceiver(context: Context) {
         }
     }
 
-    @Synchronized
-    private fun persist(item: PhoneDiagnosticReport): Boolean {
-        val folder = File(app.filesDir, "diagnostic-inbox")
-        if (!folder.exists() && !folder.mkdirs()) return false
-        val safeId = item.reportId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(80)
-        val target = File(folder, "$safeId.json")
-        if (target.exists()) return false
-        val json = JSONObject()
-            .put("reportId", item.reportId)
-            .put("sourceName", item.sourceName)
-            .put("sourceVersion", item.sourceVersion)
-            .put("receivedAt", item.receivedAt)
-            .put("report", item.report)
-        val temporary = File(folder, "$safeId.${UUID.randomUUID()}.tmp")
-        temporary.writeText(json.toString(), Charsets.UTF_8)
-        if (!temporary.renameTo(target)) {
-            if (target.exists()) {
-                temporary.delete()
-                return false
+    private fun persist(item: PhoneDiagnosticReport): Boolean =
+        synchronized(inboxLock) {
+            val folder = File(app.filesDir, "diagnostic-inbox")
+            if (!folder.exists() && !folder.mkdirs()) return@synchronized false
+            val safeId = safeReportFileId(item.reportId)
+            val target = File(folder, "$safeId.json")
+            if (target.exists()) return@synchronized false
+            val json = JSONObject()
+                .put("reportId", item.reportId)
+                .put("sourceName", item.sourceName)
+                .put("sourceVersion", item.sourceVersion)
+                .put("receivedAt", item.receivedAt)
+                .put("report", item.report)
+            val temporary = File(folder, "$safeId.${UUID.randomUUID()}.tmp")
+            temporary.writeText(json.toString(), Charsets.UTF_8)
+            if (!temporary.renameTo(target)) {
+                if (target.exists()) {
+                    temporary.delete()
+                    return@synchronized false
+                }
+                try {
+                    temporary.copyTo(target, overwrite = false)
+                } catch (error: Exception) {
+                    temporary.delete()
+                    if (target.exists()) return@synchronized false
+                    throw error
+                } finally {
+                    temporary.delete()
+                }
             }
-            try {
-                temporary.copyTo(target, overwrite = false)
-            } catch (error: Exception) {
-                temporary.delete()
-                if (target.exists()) return false
-                throw error
-            } finally {
-                temporary.delete()
-            }
+            folder.listFiles { file -> file.isFile && file.extension == "json" }
+                .orEmpty()
+                .sortedByDescending { it.lastModified() }
+                .drop(MAX_INBOX_ITEMS)
+                .forEach { it.delete() }
+            target.exists()
         }
-        folder.listFiles { file -> file.isFile && file.extension == "json" }
-            .orEmpty()
-            .sortedByDescending { it.lastModified() }
-            .drop(MAX_INBOX_ITEMS)
-            .forEach { it.delete() }
-        return target.exists()
-    }
 
     private fun readLineLimited(socket: java.net.Socket): String? {
         val output = ByteArrayOutputStream()
