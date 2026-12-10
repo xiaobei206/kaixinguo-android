@@ -10,7 +10,7 @@ flowchart LR
         Views[Compose 界面<br>ui/] <--> Model[AppModel<br>主线程]
         Model --> Feed[Feed<br>分页加载]
         Model --> Player[Player<br>播放流程]
-        Model --> Store[History / Favorites]
+        Model --> Store[History / Favorites / FollowUps]
         Views --> Covers[CoverStore]
         Player --> Video[ExoVideo<br>ExoPlayer]
         Video -- kaixinguo-stream:// 的字节区间 --> DS[CencDataSource]
@@ -53,6 +53,7 @@ flowchart LR
 | `model/Seasons.kt` | 季的编号和排序 | `Seasons.swift` |
 | `model/Card.kt` | 卡片和各种文案（集数、热度、日期） | `Card.swift` |
 | `model/Store.kt` | JSON 文件存储、观看记录、收藏 | `Store.swift` |
+| `model/FollowUps.kt` | 本地追更预约、已发现状态持久化、提醒去重与季标题匹配 | 无 |
 | `model/Session.kt` | 离开应用时在哪：标签页、页面栈、搜索、榜单和日期、倍速和清晰度、弹幕开关、播放页上的那一集 | 无 |
 | `model/Catalog.kt` | 对 SDK 的抽象（测试里换成假的）、错误文案 | `Catalog.swift` |
 | `covers/CoverStore.kt` | 封面：下载、缩小、磁盘缓存、内存缓存 | `CoverStore.swift` |
