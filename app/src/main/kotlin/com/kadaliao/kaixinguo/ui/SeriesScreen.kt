@@ -38,7 +38,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
@@ -239,6 +241,18 @@ private fun Actions(sp: SeriesPage, series: Series, wide: Boolean) {
                 Spacer(Modifier.width(6.dp))
                 Text(r.label, fontWeight = FontWeight.SemiBold)
             }
+        }
+        val following = model.followUps.isFollowing(sp.id)
+        OutlinedButton(
+            onClick = { model.toggleFollowUp(sp) },
+            modifier = Modifier.height(48.dp),
+        ) {
+            Icon(
+                if (following) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone,
+                contentDescription = null,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(if (following) "已追更" else "追更", fontWeight = FontWeight.SemiBold)
         }
         OutlinedButton(
             onClick = { model.favorites.toggle(Fav.of(Card.of(series))) },
