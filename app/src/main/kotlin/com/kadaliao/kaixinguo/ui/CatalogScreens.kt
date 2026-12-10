@@ -245,6 +245,7 @@ fun MineScreen() {
     val activity = context as? MainActivity
     val watched = model.history.list.take(30)
     val saved = model.favorites.cards
+    val followUps = model.followUps.items
     var menuExpanded by remember { mutableStateOf(false) }
     var receivingDiagnostics by remember { mutableStateOf(activity?.isDiagnosticReceiverEnabled() == true) }
     var inboxOpen by remember { mutableStateOf(false) }
@@ -362,6 +363,29 @@ fun MineScreen() {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(watched, key = { it.seriesID }) { WatchCard(it) }
+                    }
+                }
+            }
+            line("follow-up-title") { SectionTitle("追更预约（${followUps.size}）") }
+            if (followUps.isEmpty()) {
+                line("follow-up-empty") {
+                    Text(
+                        "在剧集详情页点「追更」即可提前关注后续季。开心果运行时会利用空闲时间检查片库和上线预告，并在应用内提醒。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+            } else {
+                items(followUps, key = { it.seriesID }) { item ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        CardView(Card(item.seriesID, item.title, item.cover, sub = "追更中"))
+                        TextButton(
+                            onClick = { model.followUps.removeBySeriesID(item.seriesID) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("取消追更", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
