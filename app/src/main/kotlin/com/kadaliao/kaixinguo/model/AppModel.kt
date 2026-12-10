@@ -596,9 +596,12 @@ class AppModel(
             }
 
             try {
-                val newSubscriptionNeedsCalendar = followUps.items.any {
-                    it.addedAt > followUps.lastAnnouncementScanAt
-                }
+                val releaseScanAge = Duration.between(followUps.lastAnnouncementScanAt, Instant.now()).toMinutes()
+                val newSubscriptionNeedsCalendar =
+                    followUps.lastAnnouncementScanAt == zeroTime ||
+                        (releaseScanAge >= 10 && followUps.items.any {
+                            it.addedAt > followUps.lastAnnouncementScanAt
+                        })
                 discovered += scanFollowUpReleaseCalendar(force = newSubscriptionNeedsCalendar)
             } catch (cancelled: CancellationException) {
                 throw cancelled
