@@ -430,7 +430,7 @@ class AppModel(
                 ),
             )
         }
-        val added = followUps.add(
+        return followUps.add(
             FollowUp(
                 seriesID = sp.id,
                 title = series.title,
@@ -440,8 +440,6 @@ class AppModel(
                 initialized = false,
             ),
         )
-        if (added) scope.launch { scanFollowUps(force = true) }
-        return added
     }
 
     /**
