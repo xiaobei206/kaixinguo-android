@@ -153,6 +153,8 @@ class MainActivity : ComponentActivity() {
                         .collect { current ->
                             if (current != previous) {
                                 previous = current
+                                // If the launch scan is already running, wait for it and then include this new subscription.
+                                while (followUpModel.followUps.scanning) delay(250L)
                                 followUpModel.scanFollowUps(force = true)
                             }
                         }
