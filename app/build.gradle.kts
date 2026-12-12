@@ -22,8 +22,8 @@ android {
         applicationId = "com.kadaliao.kaixinguo"
         minSdk = 28
         targetSdk = 36
-        versionCode = 81
-        versionName = "0.4.76"
+        versionCode = 82
+        versionName = "0.4.77"
     }
 
     signingConfigs {
