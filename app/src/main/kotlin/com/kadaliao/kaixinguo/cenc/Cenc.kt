@@ -57,6 +57,16 @@ class Layout private constructor(
         }
 
         /**
+         * Opens a progressive MP4 when the server does not expose its total length.
+         * Box sizes still let us walk to moov without downloading the media payload.
+         */
+        @Throws(IOException::class)
+        fun openUnknownLength(key: ByteArray, fetch: Fetch): Layout {
+            val (offset, moov) = findMoovUnknownLength(fetch)
+            return parse(offset, moov, key, fetch)
+        }
+
+        /**
          * Builds the layout of a file whose moov box, at `moovOffset`, is
          * `moov`. `fetch` reads auxiliary data that saio places outside moov;
          * it may be null when the file keeps its IVs in senc boxes.
@@ -224,6 +234,42 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
         off += size
     }
     throw CencException("cenc: no moov box")
+}
+
+/**
+ * Walks top-level MP4 boxes using their declared sizes, without assuming that
+ * an HTTP range response includes a reliable Content-Length or Content-Range.
+ * The scan is bounded by the number of boxes; media payload boxes are skipped
+ * by offset, not downloaded.
+ */
+internal fun findMoovUnknownLength(fetch: Fetch): Pair<Long, ByteArray> {
+    var off = 0L
+    var boxes = 0
+    while (boxes < 100_000) {
+        val hdr = fetch.read(off, 16)
+        if (hdr.size < 8) throw CencException("cenc: short top-level box header at $off")
+        var size = be32(hdr, 0)
+        val type = fourCC(hdr, 4)
+        var headerSize = 8L
+        if (size == 1L) {
+            if (hdr.size < 16) throw CencException("cenc: short extended box header at $off")
+            size = be64(hdr, 8)
+            headerSize = 16L
+        } else if (size == 0L) {
+            throw CencException("cenc: zero-sized top-level box \"$type\" needs a known file length")
+        }
+        if (size < headerSize) throw CencException("cenc: bad box \"$type\" at $off")
+        if (type == "moov") {
+            if (size > MAX_MOOV_SIZE_BYTES) throw CencException("cenc: moov box exceeds 64 MiB")
+            val moov = fetch.read(off, size)
+            if (moov.size.toLong() != size) throw CencException("cenc: short moov box")
+            return off to moov
+        }
+        if (off > Long.MAX_VALUE - size) throw CencException("cenc: box offset overflow at $off")
+        off += size
+        boxes++
+    }
+    throw CencException("cenc: too many top-level boxes without moov")
 }
 
 /** Track is what one trak says about its protection. */
