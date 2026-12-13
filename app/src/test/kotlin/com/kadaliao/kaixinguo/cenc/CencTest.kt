@@ -188,6 +188,27 @@ class CencTest {
         assertArrayEquals(s.clear, out)
     }
 
+    /** The same tail-moov layout remains readable when an HTTP source cannot report total length. */
+    @Test
+    fun findsMoovAfterMdatWithoutKnownLength() {
+        for (info in Info.entries) {
+            val s = TestFile(info, moovLast = true)
+            val total = s.file.size.toLong()
+            val fetch = Fetch { off, count ->
+                if (off >= total) {
+                    ByteArray(0)
+                } else {
+                    val end = minOf(total, off + count)
+                    s.file.copyOfRange(off.toInt(), end.toInt())
+                }
+            }
+            val layout = Layout.openUnknownLength(s.key, fetch)
+            val out = s.file.copyOf()
+            layout.decrypt(out, 0)
+            assertArrayEquals("$info", s.clear, out)
+        }
+    }
+
     @Test
     fun rejectsBadKey() {
         val s = TestFile(Info.SENC)
