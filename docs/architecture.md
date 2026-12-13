@@ -179,5 +179,5 @@ CENC_SAMPLE=enc.mp4 CENC_KEY=<密钥> CENC_CLEAR=clear.mp4 ./gradlew testDebugUn
 
 - 不支持分段（DASH/HLS）和音视频分离的流。
 - 需要登录才能看的集数不能播放，应用不提供登录。
-- 投屏只能用系统的屏幕镜像。
+- 跨设备接力使用同一局域网的 mDNS + TCP JSON：Android 手机可把剧集 ID、集数和进度交给 hongguoTV 电视或开启接力接收的开心果 Android；接收端在本机重新解析流，不传输播放地址或密钥。当前 Android 接收端只在应用前台发布；电视 → 手机和 iOS 互通需对端实现同一服务类型与协议。
 - HarmonyOS NEXT 上不能直接安装。

@@ -248,6 +248,7 @@ fun MineScreen() {
     val followUps = model.followUps.items
     var menuExpanded by remember { mutableStateOf(false) }
     var receivingDiagnostics by remember { mutableStateOf(activity?.isDiagnosticReceiverEnabled() == true) }
+    var receivingHandoff by remember { mutableStateOf(activity?.isHandoffReceiverEnabled() == true) }
     var inboxOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
     var playbackLabOpen by remember { mutableStateOf(false) }
@@ -295,6 +296,19 @@ fun MineScreen() {
                         },
                     )
                     DropdownMenuItem(
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("接力播放", modifier = Modifier.weight(1f))
+                                Switch(checked = receivingHandoff, onCheckedChange = null)
+                            }
+                        },
+                        onClick = {
+                            receivingHandoff = !receivingHandoff
+                            activity?.setHandoffReceiverEnabled(receivingHandoff)
+                            menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
                         text = { Text("诊断收件箱") },
                         onClick = {
                             menuExpanded = false
@@ -325,14 +339,14 @@ fun MineScreen() {
                 line("tv-handoff-status") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Text(
-                            "最近一次电视接力",
+                            "最近一次设备接力",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             when {
-                                result.success -> "投屏成功 · 电视已确认开始播放"
-                                result.outcomeUnknown -> "接力状态未知 · 尚未收到电视确认"
+                                result.success -> "接力成功 · 目标设备已确认接收"
+                                result.outcomeUnknown -> "接力状态未知 · 尚未收到目标设备确认"
                                 else -> "投屏未成功"
                             },
                             style = MaterialTheme.typography.bodyMedium,

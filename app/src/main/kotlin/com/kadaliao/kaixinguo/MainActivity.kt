@@ -40,6 +40,7 @@ import com.kadaliao.kaixinguo.model.AppModel
 import com.kadaliao.kaixinguo.model.PlayerState
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReceiver
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
+import com.kadaliao.kaixinguo.cast.PhoneHandoffReceiver
 import com.kadaliao.kaixinguo.playback.PlaybackService
 import com.kadaliao.kaixinguo.ui.App
 import com.kadaliao.kaixinguo.ui.StartFailed
@@ -82,6 +83,8 @@ class MainActivity : ComponentActivity() {
     private var installStateReceiverRegistered = false
     private var diagnosticReceiver: PhoneDiagnosticReceiver? = null
     private val diagnosticPrefs by lazy { getSharedPreferences("diagnostic_receiver", Context.MODE_PRIVATE) }
+    private var handoffReceiver: PhoneHandoffReceiver? = null
+    private val handoffPrefs by lazy { getSharedPreferences("phone_handoff_receiver", Context.MODE_PRIVATE) }
     private val installStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != AppUpdater.ACTION_INSTALL_STATE_CHANGED) return
@@ -142,6 +145,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        startDiagnosticReceiverIfEnabled()
+        startHandoffReceiverIfEnabled()
         val followUpModel = app.model
         if (followUpModel != null && followUpScanJob?.isActive != true) {
             followUpScanJob = lifecycleScope.launch {
@@ -183,6 +188,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopDiagnosticReceiver()
+        stopHandoffReceiver()
         if (installStateReceiverRegistered) {
             unregisterReceiver(installStateReceiver)
             installStateReceiverRegistered = false
@@ -205,6 +212,54 @@ class MainActivity : ComponentActivity() {
 
     fun diagnosticInboxReports(): List<PhoneDiagnosticReport> =
         PhoneDiagnosticReceiver.readInbox(this)
+
+    fun isHandoffReceiverEnabled(): Boolean =
+        handoffPrefs.getBoolean("enabled", false)
+
+    fun setHandoffReceiverEnabled(enabled: Boolean) {
+        handoffPrefs.edit().putBoolean("enabled", enabled).apply()
+        if (enabled) startHandoffReceiverIfEnabled() else stopHandoffReceiver()
+        Toast.makeText(
+            this,
+            if (enabled) "已开启接力播放接收（开心果前台运行时可被发现）" else "已关闭接力播放接收",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    private fun startHandoffReceiverIfEnabled() {
+        if (!isHandoffReceiverEnabled() || handoffReceiver != null || isFinishing || isDestroyed) return
+        val receiver = PhoneHandoffReceiver(this)
+        handoffReceiver = receiver
+        receiver.start(
+            onPlay = { request ->
+                runOnUiThread {
+                    val model = app.model
+                    if (model == null) {
+                        Toast.makeText(this, "开心果尚未准备好，无法接力播放", Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
+                    val payload = request.payload
+                    val title = model.history.get(payload.seriesId)?.title.orEmpty()
+                    model.player.play(payload.seriesId, payload.episode, payload.positionMs / 1000.0)
+                    app.saveSession()
+                    val item = title.ifBlank { "剧集 ${payload.seriesId}" }
+                    Toast.makeText(
+                        this,
+                        "已接力播放：$item · 第 ${payload.episode} 集",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            },
+            onFailure = { message ->
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            },
+        )
+    }
+
+    private fun stopHandoffReceiver() {
+        handoffReceiver?.stop()
+        handoffReceiver = null
+    }
 
     private fun startDiagnosticReceiverIfEnabled() {
         if (!isDiagnosticReceiverEnabled() || diagnosticReceiver != null || isFinishing) return
@@ -256,6 +311,7 @@ class MainActivity : ComponentActivity() {
         followUpScanJob?.cancel()
         followUpScanJob = null
         stopDiagnosticReceiver()
+        stopHandoffReceiver()
         super.onStop()
         controller?.let { MediaController.releaseFuture(it) }
         controller = null
