@@ -146,7 +146,7 @@ fun TvHandoffButton(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "搜索正在运行的 hongguoTV。选择电视后将交接剧集和播放进度。",
+                        "搜索同一局域网内的 hongguoTV 电视和已开启接力的开心果 Android。选择设备后交接剧集与播放进度。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -172,7 +172,7 @@ fun TvHandoffButton(
                                     onClick = {
                                         val payload = currentPayload()
                                         if (payload == null) {
-                                            Toast.makeText(context, "请先播放一集，再交给电视", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "请先播放一集，再发起接力", Toast.LENGTH_LONG).show()
                                         } else {
                                             sending = true
                                             scanning = false
