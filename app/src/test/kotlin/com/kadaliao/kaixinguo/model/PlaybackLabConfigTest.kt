@@ -87,13 +87,48 @@ class PlaybackLabConfigTest {
 
         assertEquals(2, settings.mobileConfig.backCacheEpisodes)
         assertEquals(0, settings.mobileConfig.mediaPrefetchDepth)
-        assertEquals(5, settings.wifiConfig.resourceDepth)
-        assertEquals(30, settings.wifiConfig.mediaPrefetchDepth)
-        assertEquals(0, settings.wifiConfig.backCacheEpisodes)
-        assertEquals(DiskCacheMode.ACTIVE, settings.wifiConfig.diskMode)
-        assertEquals(0, settings.wifiConfig.prefetchLimitMiB)
-        assertEquals(512, settings.wifiConfig.ramLimitMiB)
-        assertEquals(4096, settings.wifiConfig.diskLimitMiB)
+        assertEquals(1, settings.wifiConfig.resourceDepth)
+        assertEquals(0, settings.wifiConfig.mediaPrefetchDepth)
+        assertEquals(2, settings.wifiConfig.backCacheEpisodes)
+        assertEquals(DiskCacheMode.ON_DEMAND, settings.wifiConfig.diskMode)
+        assertFalse(settings.wifiConfig.mediaPrefetchEnabled)
+        assertEquals(128, settings.wifiConfig.prefetchLimitMiB)
+        assertEquals(128, settings.wifiConfig.ramLimitMiB)
+        assertEquals(1024, settings.wifiConfig.diskLimitMiB)
+    }
+
+    @Test
+    fun legacyGeneratedAggressiveWifiProfileMigratesButCustomWifiProfileIsPreserved() {
+        val mobile = PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)
+        val generatedWifi = mobile.copy(
+            profileId = PlaybackLabPreset.CUSTOM.id,
+            delaySeconds = 5,
+            resourceDepth = 5,
+            ramLimitMiB = 512,
+            diskModeId = DiskCacheMode.ACTIVE.id,
+            diskLimitMiB = 4096,
+            mediaPrefetchEnabled = true,
+            prefetchLimitMiB = 0,
+            mediaPrefetchDepth = 30,
+            backCacheEpisodes = 0,
+        )
+        val legacySaved = JSONObject()
+            .put("schemaVersion", 4)
+            .put("mobileConfig", mobile.toJson())
+            .put("wifiConfig", generatedWifi.toJson())
+
+        val migrated = PlaybackLabSettings.fromJson(legacySaved)
+        assertEquals(PlaybackLabPreset.DEFAULT.id, migrated.wifiConfig.profileId)
+        assertEquals(DiskCacheMode.ON_DEMAND, migrated.wifiConfig.diskMode)
+        assertFalse(migrated.wifiConfig.mediaPrefetchEnabled)
+        assertEquals(1, migrated.wifiConfig.resourceDepth)
+
+        val editedWifi = generatedWifi.copy(mediaPrefetchDepth = 12)
+        val explicitlyCustomized = JSONObject()
+            .put("schemaVersion", 4)
+            .put("mobileConfig", mobile.toJson())
+            .put("wifiConfig", editedWifi.toJson())
+        assertEquals(editedWifi, PlaybackLabSettings.fromJson(explicitlyCustomized).wifiConfig)
     }
 
     @Test

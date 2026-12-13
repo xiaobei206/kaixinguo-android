@@ -120,7 +120,7 @@ data class PlaybackLabConfig(
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 4)
+        .put("schemaVersion", 5)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
@@ -205,48 +205,58 @@ internal data class PlaybackLabSettings(
     val wifiConfig: PlaybackLabConfig,
 ) {
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 4)
+        .put("schemaVersion", 5)
         .put("mobileConfig", mobileConfig.toJson())
         .put("wifiConfig", wifiConfig.toJson())
 
     companion object {
         fun defaults(): PlaybackLabSettings {
             val mobile = PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)
-            return PlaybackLabSettings(mobile, wifiDefaults(mobile))
+            return PlaybackLabSettings(mobile, wifiDefaults())
         }
 
         fun fromJson(json: JSONObject): PlaybackLabSettings {
+            val settingsSchemaVersion = json.optInt("schemaVersion", 1)
             val mobileJson = json.optJSONObject("mobileConfig")
             if (mobileJson != null) {
                 val mobile = PlaybackLabConfig.fromJson(mobileJson)
-                val wifi = json.optJSONObject("wifiConfig")?.let(PlaybackLabConfig::fromJson)
-                    ?: wifiDefaults(mobile)
+                val savedWifi = json.optJSONObject("wifiConfig")?.let(PlaybackLabConfig::fromJson)
+                // Versions before schema 5 generated an unusually aggressive Wi-Fi profile
+                // automatically. Migrate that generated profile only; preserve user-edited
+                // profiles, even when they deliberately use active disk caching.
+                val wifi = when {
+                    savedWifi == null -> wifiDefaults()
+                    settingsSchemaVersion < 5 && isLegacyAggressiveWifiDefaults(savedWifi) -> wifiDefaults()
+                    else -> savedWifi
+                }
                 return PlaybackLabSettings(mobile, wifi)
             }
 
-            // Migrate the previous single-profile settings without discarding the owner's choices.
+            // Migrate the previous single-profile settings without discarding the owner's mobile choices.
             val legacy = PlaybackLabConfig.fromJson(json)
             val mobile = legacy.copy(
                 mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
                 backCacheEpisodes = json.optInt("backCacheEpisodes", 2),
             ).normalized()
-            return PlaybackLabSettings(mobile, wifiDefaults(mobile))
+            return PlaybackLabSettings(mobile, wifiDefaults())
         }
 
-        private fun wifiDefaults(previous: PlaybackLabConfig): PlaybackLabConfig =
-            previous.copy(
-                profileId = PlaybackLabPreset.CUSTOM.id,
-                prewarmEnabled = true,
-                delaySeconds = 5,
-                resourceDepth = 5,
-                ramLimitMiB = maxOf(previous.ramLimitMiB, 512),
-                diskModeId = DiskCacheMode.ACTIVE.id,
-                diskLimitMiB = maxOf(previous.diskLimitMiB, 4096),
-                mediaPrefetchEnabled = true,
-                prefetchLimitMiB = 0,
-                mediaPrefetchDepth = 30,
-                backCacheEpisodes = 0,
-            ).normalized()
+        /** A conservative Wi-Fi profile is the same compatibility-first path as the default preset. */
+        private fun wifiDefaults(): PlaybackLabConfig =
+            PlaybackLabConfig.forPreset(PlaybackLabPreset.DEFAULT)
+
+        private fun isLegacyAggressiveWifiDefaults(config: PlaybackLabConfig): Boolean =
+            config.profileId == PlaybackLabPreset.CUSTOM.id &&
+                config.prewarmEnabled &&
+                config.delaySeconds == 5 &&
+                config.resourceDepth == 5 &&
+                config.ramLimitMiB >= 512 &&
+                config.diskMode == DiskCacheMode.ACTIVE &&
+                config.diskLimitMiB >= 4096 &&
+                config.mediaPrefetchEnabled &&
+                config.prefetchLimitMiB == 0 &&
+                (config.mediaPrefetchDepth == 0 || config.mediaPrefetchDepth == 30) &&
+                config.backCacheEpisodes == 0
     }
 }
 
