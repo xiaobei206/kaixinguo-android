@@ -248,7 +248,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var upstream: DataSource? = null
     private var position = 0L // where the next byte read belongs in the file
     private var end = 0L // past the last byte wanted
-    private var fileSize: Long? = null
+    private var fileSize: Long? = null // Null means the upstream did not expose a reliable total length.
     private var source = 0
     private var tries = 0 // downloads of this range that broke off
     private var opened = false
