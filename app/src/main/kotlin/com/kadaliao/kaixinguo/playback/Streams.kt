@@ -225,7 +225,7 @@ private fun totalSize(headers: Map<String, List<String>>): Long? {
         ?.trim()
         ?: return null
     // Accept only a satisfied byte range with a concrete total; "bytes */123456" is not enough.
-    val match = Regex("""(?i)bytes\\s+\\d+-\\d+/(\\d+)""").matchEntire(contentRange) ?: return null
+    val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
 
