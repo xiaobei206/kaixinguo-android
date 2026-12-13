@@ -160,38 +160,6 @@ jobs:
           go test ./...
           (cd bindings/mobile/core && go test ./...)
 
-      - name: Work around Kotlin Android plugin marker resolution
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path(".build/openhongguo/bindings/mobile/android/settings.gradle.kts")
-          source = path.read_text(encoding="utf-8")
-          marker = 'if (requested.id.id == "org.jetbrains.kotlin.android")'
-          if marker in source:
-              print("Kotlin Android plugin implementation mapping already present")
-          else:
-              newline = chr(10)
-              anchor = "pluginManagement {" + newline + "    repositories {"
-              replacement = newline.join([
-                  "pluginManagement {",
-                  "    resolutionStrategy {",
-                  "        eachPlugin {",
-                  '            if (requested.id.id == "org.jetbrains.kotlin.android") {',
-                  '                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:" + requested.version)',
-                  "            }",
-                  "        }",
-                  "    }",
-                  "    repositories {",
-              ])
-              if source.count(anchor) != 1:
-                  raise SystemExit("Unexpected openhongguo settings.gradle.kts pluginManagement layout")
-              path.write_text(source.replace(anchor, replacement, 1), encoding="utf-8")
-              print("Mapped org.jetbrains.kotlin.android to org.jetbrains.kotlin:kotlin-gradle-plugin")
-          PY
-
       - name: Build patched openhongguo Android AAR
         run: |
           set -euo pipefail
