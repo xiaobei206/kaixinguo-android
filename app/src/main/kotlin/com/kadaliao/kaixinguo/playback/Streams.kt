@@ -248,6 +248,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var upstream: DataSource? = null
     private var position = 0L // where the next byte read belongs in the file
     private var end = 0L // past the last byte wanted
+    private var fileSize: Long? = null
     private var source = 0
     private var tries = 0 // downloads of this range that broke off
     private var opened = false
@@ -259,15 +260,23 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         val f = s.prepare()
         stream = s
         layout = f.layout
+        fileSize = f.size
         position = dataSpec.position
-        if (position > f.size) throw IOException("超出文件末尾")
-        end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) f.size else minOf(f.size, position + dataSpec.length)
+        if (f.size != null && position > f.size) throw IOException("超出文件末尾")
+        val requestedEnd = if (dataSpec.length > Long.MAX_VALUE - position) Long.MAX_VALUE
+            else position + dataSpec.length.coerceAtLeast(0L)
+        end = when {
+            dataSpec.length == C.LENGTH_UNSET.toLong() -> f.size ?: Long.MAX_VALUE
+            f.size != null -> minOf(f.size, requestedEnd)
+            else -> requestedEnd
+        }
         source = s.good
         tries = 0
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
-        return end - position
+        return if (f.size == null && dataSpec.length == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong()
+            else end - position
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -297,6 +306,9 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 continue
             }
             if (n == C.RESULT_END_OF_INPUT) {
+                // Without a reliable total length, EOF is the only end marker some CDNs expose.
+                // Do not misreport a normal unknown-length stream end as a broken download.
+                if (fileSize == null) return C.RESULT_END_OF_INPUT
                 if (!again()) throw IOException("视频下载中断")
                 connect()
                 continue
@@ -321,7 +333,13 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             closeUpstream()
             val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
             try {
-                ds.open(DataSpec.Builder().setUri(s.sources[source]).setPosition(position).setLength(end - position).build())
+                val request = DataSpec.Builder().setUri(s.sources[source]).setPosition(position)
+                // Leave length unset for an unknown-size stream. Sending a Range ending at
+                // Long.MAX_VALUE is not portable across HTTP servers or cache implementations.
+                if (fileSize != null || spec?.length != C.LENGTH_UNSET.toLong()) {
+                    request.setLength(end - position)
+                }
+                ds.open(request.build())
                 upstream = ds
                 return
             } catch (e: IOException) {
@@ -360,6 +378,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             }
             stream = null
             layout = null
+            fileSize = null
         }
     }
 }
