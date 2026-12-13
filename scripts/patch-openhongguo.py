@@ -41,6 +41,24 @@ def replace_if_present_once(path: str, old: str, new: str) -> None:
     file.write_text(source.replace(old, new, 1), encoding="utf-8")
 
 
+# The SDK's Kotlin Android plugin marker can intermittently fail to resolve in
+# CI even though the implementation artifact exists in Maven Central. Resolve
+# the plugin ID directly to its implementation module before building the AAR.
+replace_once(
+    "bindings/mobile/android/settings.gradle.kts",
+    """pluginManagement {
+    repositories {""",
+    """pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "org.jetbrains.kotlin.android") {
+                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:" + requested.version)
+            }
+        }
+    }
+    repositories {""",
+)
+
 replace_once(
     "sdk/errors.go",
     """type APIError struct {
