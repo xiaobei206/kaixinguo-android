@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +74,7 @@ fun TvHandoffButton(
             delay(7_000)
             scanning = false
             if (devices.isEmpty()) {
-                error = "暂时没有发现电视。请确认 hongguoTV 已打开，并检查手机和电视是否连接同一个 Wi-Fi。"
+                error = "暂时没有发现接力设备。请确认目标设备已打开接收功能，并连接同一个 Wi-Fi。"
             }
         }
     }
@@ -133,7 +134,7 @@ fun TvHandoffButton(
         enabled = !sending,
         modifier = modifier,
     ) {
-        Icon(Icons.Filled.Cast, contentDescription = "交给电视", tint = MaterialTheme.colorScheme.onSurface)
+        Icon(Icons.Filled.Cast, contentDescription = "接力播放", tint = MaterialTheme.colorScheme.onSurface)
     }
 
     if (showDialog) {
@@ -141,11 +142,11 @@ fun TvHandoffButton(
             onDismissRequest = {
                 if (!sending) dismissDialog()
             },
-            title = { Text("选择电视") },
+            title = { Text("选择接力设备") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "搜索正在运行的 hongguoTV。选择电视后将交接剧集和播放进度。",
+                        "搜索同一局域网内的 hongguoTV 电视和已开启接力的开心果 Android。选择设备后交接剧集与播放进度。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -153,16 +154,16 @@ fun TvHandoffButton(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator()
                             Spacer(Modifier.width(12.dp))
-                            Text("正在交给电视播放…")
+                            Text("正在交接播放任务…")
                         }
                     } else if (scanning && devices.isEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator()
                             Spacer(Modifier.width(12.dp))
-                            Text("正在搜索局域网电视…")
+                            Text("正在搜索局域网接力设备…")
                         }
                     } else if (devices.isEmpty()) {
-                        Text(error.ifBlank { "没有发现电视。请先在电视上打开 hongguoTV，再重新搜索。" })
+                        Text(error.ifBlank { "没有发现设备。请在电视上打开 hongguoTV，或在开心果 Android 的“我的”菜单开启“接力播放”。" })
                     }
                     if (devices.isNotEmpty()) {
                         LazyColumn(modifier = Modifier.height(260.dp)) {
@@ -171,7 +172,7 @@ fun TvHandoffButton(
                                     onClick = {
                                         val payload = currentPayload()
                                         if (payload == null) {
-                                            Toast.makeText(context, "请先播放一集，再交给电视", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(context, "请先播放一集，再发起接力", Toast.LENGTH_LONG).show()
                                         } else {
                                             sending = true
                                             scanning = false
@@ -190,7 +191,7 @@ fun TvHandoffButton(
                                                         TvHandoffResultRecord.save(
                                                             context, device.displayName, payload,
                                                             success = true, outcomeUnknown = false,
-                                                            message = response.message.ifBlank { "电视已确认开始播放" },
+                                                            message = response.message.ifBlank { "目标设备已确认接收接力请求" },
                                                         )
                                                         if (active) {
                                                             player.leave()
@@ -200,7 +201,7 @@ fun TvHandoffButton(
                                                         val item = title.ifBlank { "第 ${payload.episode} 集" }
                                                         Toast.makeText(
                                                             context,
-                                                            "投屏成功：${device.displayName} 已确认开始播放（$item）",
+                                                            "接力成功：${device.displayName} 已接受播放任务（$item）",
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                         dismissDialog()
@@ -244,7 +245,7 @@ fun TvHandoffButton(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Icon(Icons.Filled.Tv, contentDescription = null)
+                                        Icon(if (device.isPhone) Icons.Filled.Smartphone else Icons.Filled.Tv, contentDescription = null)
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(device.displayName, style = MaterialTheme.typography.titleSmall)
                                             Text(

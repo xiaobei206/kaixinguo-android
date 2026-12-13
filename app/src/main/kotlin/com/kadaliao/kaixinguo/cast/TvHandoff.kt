@@ -31,6 +31,7 @@ data class TvDevice(
     val serviceName: String,
     val host: String,
     val port: Int,
+    val isPhone: Boolean = false,
 ) {
     val key: String get() = deviceId.ifBlank { serviceName }
     val detail: String
@@ -162,12 +163,19 @@ class TvHandoffException(
 class TvDiscovery(context: Context) {
     companion object {
         const val SERVICE_TYPE = "_hongguotv._tcp."
+        const val PHONE_SERVICE_TYPE = "_kaixinguo-handoff._tcp."
+        private val SERVICE_TYPES = listOf(SERVICE_TYPE, PHONE_SERVICE_TYPE)
         private const val TAG = "KxgTvDiscovery"
+
+        private fun normalizeType(value: String): String =
+            value.trimEnd('.').lowercase()
     }
 
     private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val devices = ConcurrentHashMap<String, TvDevice>()
+    private val discoveryListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
+    private val failedServiceTypes = ConcurrentHashMap.newKeySet<String>()
     private val resolveLock = Any()
     private val pendingResolve = ArrayDeque<NsdServiceInfo>()
     private val queuedNames = HashSet<String>()
@@ -176,7 +184,6 @@ class TvDiscovery(context: Context) {
     private var activeResolveName: String? = null
     private var generation = 0L
 
-    @Volatile private var discoveryListener: NsdManager.DiscoveryListener? = null
     @Volatile private var onChanged: ((List<TvDevice>) -> Unit)? = null
     @Volatile private var onError: ((String) -> Unit)? = null
 
@@ -184,46 +191,70 @@ class TvDiscovery(context: Context) {
         stop()
         val runGen = synchronized(resolveLock) { ++generation }
         devices.clear()
+        failedServiceTypes.clear()
         onChanged = changed
         onError = failed
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) = Unit
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), ignoreCase = true)) return
-                enqueueResolve(serviceInfo, runGen)
-            }
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                devices.entries.removeIf { it.value.serviceName == serviceInfo.serviceName }
-                synchronized(resolveLock) {
-                    discoveredNames.remove(serviceInfo.serviceName)
-                    pendingResolve.removeIf { it.serviceName == serviceInfo.serviceName }
-                    if (activeResolveName != serviceInfo.serviceName) queuedNames.remove(serviceInfo.serviceName)
+
+        SERVICE_TYPES.forEach { serviceType ->
+            val typeKey = normalizeType(serviceType)
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(serviceType: String) = Unit
+
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (normalizeType(serviceInfo.serviceType) != typeKey) return
+                    enqueueResolve(serviceInfo, runGen)
                 }
-                publish(runGen)
+
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    if (!isCurrent(runGen)) return
+                    val lostKey = serviceKey(serviceInfo)
+                    val isPhone = isPhoneService(serviceInfo.serviceType)
+                    devices.entries.removeIf {
+                        it.value.serviceName == serviceInfo.serviceName && it.value.isPhone == isPhone
+                    }
+                    synchronized(resolveLock) {
+                        discoveredNames.remove(lostKey)
+                        pendingResolve.removeIf { serviceKey(it) == lostKey }
+                        if (activeResolveName != lostKey) queuedNames.remove(lostKey)
+                    }
+                    publish(runGen)
+                }
+
+                override fun onDiscoveryStopped(serviceType: String) = Unit
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    if (!isCurrent(runGen)) return
+                    Log.w(TAG, "Discovery failed for $serviceType ($errorCode)")
+                    failedServiceTypes.add(typeKey)
+                    runCatching { manager.stopServiceDiscovery(this) }
+                    discoveryListeners.remove(typeKey, this)
+                    if (failedServiceTypes.size >= SERVICE_TYPES.size) {
+                        postError(runGen, "无法搜索局域网接力设备（错误 $errorCode）")
+                    }
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    runCatching { manager.stopServiceDiscovery(this) }
+                    discoveryListeners.remove(typeKey, this)
+                }
             }
-            override fun onDiscoveryStopped(serviceType: String) = Unit
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                postError(runGen, "无法搜索电视（错误 $errorCode）")
-                runCatching { manager.stopServiceDiscovery(this) }
-                if (discoveryListener === this) discoveryListener = null
+            discoveryListeners[typeKey] = listener
+            try {
+                manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to discover $serviceType", e)
+                failedServiceTypes.add(typeKey)
+                discoveryListeners.remove(typeKey, listener)
+                if (failedServiceTypes.size >= SERVICE_TYPES.size) {
+                    postError(runGen, e.message ?: "无法启动局域网接力搜索")
+                }
             }
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                runCatching { manager.stopServiceDiscovery(this) }
-                if (discoveryListener === this) discoveryListener = null
-            }
-        }
-        discoveryListener = listener
-        try {
-            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        } catch (e: Exception) {
-            discoveryListener = null
-            postError(runGen, e.message ?: "无法启动局域网搜索")
         }
     }
 
     fun stop() {
-        val listener = discoveryListener
-        discoveryListener = null
+        val listeners = discoveryListeners.values.toList()
+        discoveryListeners.clear()
         synchronized(resolveLock) {
             generation++
             pendingResolve.clear()
@@ -232,58 +263,65 @@ class TvDiscovery(context: Context) {
             resolvingActive = false
             activeResolveName = null
         }
-        if (listener != null) runCatching { manager.stopServiceDiscovery(listener) }
+        listeners.forEach { listener -> runCatching { manager.stopServiceDiscovery(listener) } }
     }
 
     private fun enqueueResolve(serviceInfo: NsdServiceInfo, runGen: Long) {
+        val key = serviceKey(serviceInfo)
         val next = synchronized(resolveLock) {
             if (generation != runGen) return
-            discoveredNames.add(serviceInfo.serviceName)
-            if (!queuedNames.add(serviceInfo.serviceName)) return
+            discoveredNames.add(key)
+            if (!queuedNames.add(key)) return
             pendingResolve.addLast(serviceInfo)
             if (resolvingActive) null
             else {
                 resolvingActive = true
-                pendingResolve.removeFirst().also { activeResolveName = it.serviceName }
+                pendingResolve.removeFirst().also { activeResolveName = serviceKey(it) }
             }
         }
         if (next != null) resolveNext(next, runGen)
     }
 
     private fun resolveNext(serviceInfo: NsdServiceInfo, runGen: Long) {
+        val sourceKey = serviceKey(serviceInfo)
         try {
             @Suppress("DEPRECATION")
             manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
                     Log.d(TAG, "Resolve failed: ${info.serviceName} ($errorCode)")
-                    finishAndPump(serviceInfo.serviceName, runGen)
+                    finishAndPump(sourceKey, runGen)
                 }
+
                 override fun onServiceResolved(info: NsdServiceInfo) {
                     val host = info.host?.hostAddress
                     val shouldPublish = synchronized(resolveLock) {
-                        generation == runGen && info.serviceName in discoveredNames
+                        generation == runGen && sourceKey in discoveredNames
                     }
                     if (host != null && shouldPublish) {
+                        val phone = isPhoneService(info.serviceType)
                         val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
                         val device = TvDevice(
                             deviceId = deviceId,
-                            displayName = attribute(info, "label").ifBlank { info.serviceName },
+                            displayName = attribute(info, "label").ifBlank {
+                                if (phone) "开心果 Android" else info.serviceName
+                            },
                             manufacturer = attribute(info, "manufacturer"),
                             model = attribute(info, "model"),
                             shortCode = attribute(info, "code"),
                             serviceName = info.serviceName,
                             host = host,
                             port = info.port,
+                            isPhone = phone,
                         )
                         devices[device.key] = device
                         publish(runGen)
                     }
-                    finishAndPump(serviceInfo.serviceName, runGen)
+                    finishAndPump(sourceKey, runGen)
                 }
             })
         } catch (e: Exception) {
             Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
-            finishAndPump(serviceInfo.serviceName, runGen)
+            finishAndPump(sourceKey, runGen)
         }
     }
 
@@ -296,20 +334,29 @@ class TvDiscovery(context: Context) {
                 resolvingActive = false
                 null
             } else {
-                pendingResolve.removeFirst().also { activeResolveName = it.serviceName }
+                pendingResolve.removeFirst().also { activeResolveName = serviceKey(it) }
             }
         }
         if (next != null) resolveNext(next, runGen)
     }
 
+    private fun serviceKey(info: NsdServiceInfo): String =
+        "${normalizeType(info.serviceType)}|${info.serviceName}"
+
+    private fun isPhoneService(serviceType: String): Boolean =
+        normalizeType(serviceType) == normalizeType(PHONE_SERVICE_TYPE)
+
     private fun isCurrent(runGen: Long): Boolean = synchronized(resolveLock) { generation == runGen }
+
     private fun publish(runGen: Long) {
         val snapshot = devices.values.sortedBy { it.displayName.lowercase() }
         mainHandler.post { if (isCurrent(runGen)) onChanged?.invoke(snapshot) }
     }
+
     private fun postError(runGen: Long, message: String) {
         mainHandler.post { if (isCurrent(runGen)) onError?.invoke(message) }
     }
+
     private fun attribute(info: NsdServiceInfo, key: String): String =
         runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
 }
@@ -323,7 +370,7 @@ internal fun readLineLimited(input: InputStream, maxBytes: Int): String? {
         val value = buffered.read()
         if (value < 0) return output.toByteArray().takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)
         if (value == '\n'.code) return output.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
-        if (output.size() >= maxBytes) throw TvHandoffException("电视返回的数据过长", true)
+        if (output.size() >= maxBytes) throw TvHandoffException("接力设备返回的数据过长", true)
         output.write(value)
     }
 }
@@ -344,14 +391,14 @@ object TvHandoffClient {
                 requestSent = true
 
                 val line = readLineLimited(socket.getInputStream(), 8_192)
-                    ?: throw TvHandoffException("电视没有返回交接结果", true)
+                    ?: throw TvHandoffException("接力设备没有返回交接结果", true)
                 val reply = JSONObject(line)
                 if (reply.optString("transferId") != transferId) {
                     throw TvHandoffException("电视返回的交接编号不匹配", true)
                 }
                 val respondingDevice = reply.optString("deviceId")
                 if (respondingDevice.isNotBlank() && respondingDevice != device.deviceId) {
-                    throw TvHandoffException("响应来自另一台电视，播放结果未知", true)
+                    throw TvHandoffException("响应来自另一台设备，播放结果未知", true)
                 }
                 TvHandoffResponse(
                     accepted = reply.optBoolean("accepted", false),
@@ -363,13 +410,13 @@ object TvHandoffClient {
                 throw e
             } catch (e: SocketTimeoutException) {
                 throw TvHandoffException(
-                    if (requestSent) "电视可能已经开始播放，但回执超时；请检查电视" else "连接电视超时",
+                    if (requestSent) "接力设备可能已经开始播放，但回执超时；请检查目标设备" else "连接接力设备超时",
                     outcomeUnknown = requestSent,
                     cause = e,
                 )
             } catch (e: Exception) {
                 throw TvHandoffException(
-                    if (requestSent) "连接中断，电视是否开始播放暂时无法确认" else (e.message ?: "无法连接电视"),
+                    if (requestSent) "连接中断，目标设备是否开始播放暂时无法确认" else (e.message ?: "无法连接接力设备"),
                     outcomeUnknown = requestSent,
                     cause = e,
                 )
