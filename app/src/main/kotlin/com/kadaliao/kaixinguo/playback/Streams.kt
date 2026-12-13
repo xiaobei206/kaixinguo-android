@@ -224,9 +224,9 @@ private fun totalSize(headers: Map<String, List<String>>): Long? {
         ?.value?.firstOrNull()
         ?.trim()
         ?: return null
-    // Accept only a concrete total ("bytes 0-65535/123456"); "bytes */*" and "*/?" stay unknown.
-    val total = contentRange.substringAfterLast('/', "").trim().toLongOrNull()
-    return total?.takeIf { it > 0L }
+    // Accept only a satisfied byte range with a concrete total; "bytes */123456" is not enough.
+    val match = Regex("""(?i)bytes\\s+\\d+-\\d+/(\\d+)""").matchEntire(contentRange) ?: return null
+    return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
 
 /**
