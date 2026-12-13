@@ -173,16 +173,19 @@ jobs:
           if marker in source:
               print("Kotlin Android plugin implementation mapping already present")
           else:
-              anchor = "pluginManagement {\\n    repositories {"
-              replacement = """pluginManagement {
-              resolutionStrategy {
-                  eachPlugin {
-                      if (requested.id.id == "org.jetbrains.kotlin.android") {
-                          useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:\\u0024{requested.version}")
-                      }
-                  }
-              }
-              repositories {"""
+              newline = chr(10)
+              anchor = "pluginManagement {" + newline + "    repositories {"
+              replacement = newline.join([
+                  "pluginManagement {",
+                  "    resolutionStrategy {",
+                  "        eachPlugin {",
+                  '            if (requested.id.id == "org.jetbrains.kotlin.android") {',
+                  '                useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:" + requested.version)',
+                  "            }",
+                  "        }",
+                  "    }",
+                  "    repositories {",
+              ])
               if source.count(anchor) != 1:
                   raise SystemExit("Unexpected openhongguo settings.gradle.kts pluginManagement layout")
               path.write_text(source.replace(anchor, replacement, 1), encoding="utf-8")
