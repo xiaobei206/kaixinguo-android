@@ -7,6 +7,7 @@ import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import com.kadaliao.kaixinguo.cenc.Fetch
 import com.kadaliao.kaixinguo.cenc.Layout
 import com.kadaliao.kaixinguo.model.PlaybackLabConfig
 import com.kadaliao.kaixinguo.model.PlaybackLabStats
@@ -85,7 +86,7 @@ class StreamSource(
     private val mediaCache: PlaybackMediaCache,
     private val cacheKey: String,
 ) {
-    class File(val size: Long, val layout: Layout?)
+    class File(val size: Long?, val layout: Layout?)
 
     @Synchronized
     fun canReuse(nextSources: List<String>, nextKey: ByteArray?): Boolean {
@@ -116,9 +117,19 @@ class StreamSource(
         for ((i, source) in sources.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
+                val fetch = Fetch { off, n ->
+                    if (off >= 0L && n >= 0L && off <= head.size.toLong() && n <= head.size.toLong() - off) {
+                        head.copyOfRange(off.toInt(), (off + n).toInt())
+                    } else {
+                        read(source, off, n).first
+                    }
+                }
                 val layout = key?.let { k ->
-                    Layout.open(total, k) { off, n ->
-                        if (off + n <= head.size) head.copyOfRange(off.toInt(), (off + n).toInt()) else read(source, off, n).first
+                    if (total != null) {
+                        Layout.open(total, k, fetch)
+                    } else {
+                        debugLog { "stream: ${Uri.parse(source).host}: CDN 未提供总长度，改为按 MP4 box 尺寸扫描" }
+                        Layout.openUnknownLength(k, fetch)
                     }
                 }
                 good = i
@@ -142,8 +153,10 @@ class StreamSource(
         val fileInfo = prepare()
         val diskUsable = mediaCache.canUseDiskCache()
         if (!storeInRam && !diskUsable) return 0L
-        val allowance = if (maxBytes > 0L) maxBytes else if (diskUsable) fileInfo.size else mediaCache.availableMemoryBytes()
-        val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
+        val allowance = if (maxBytes > 0L) maxBytes else fileInfo.size?.takeIf { diskUsable } ?: mediaCache.availableMemoryBytes()
+        // When the CDN hides its total length, still permit a bounded prefetch rather than
+        // turning an otherwise playable stream into a hard failure.
+        val count = (fileInfo.size?.let { minOf(it, allowance) } ?: allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
         val source = sources[good.coerceIn(0, sources.lastIndex)]
         val diskHasAll = diskUsable && mediaCache.isRangeFullyCachedOnDisk(source, 0L, count)
@@ -175,12 +188,13 @@ class StreamSource(
         }
     }
 
-    private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long> {
+    private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long?> {
         val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
+            // Content-Length on a ranged response is often only the requested segment length.
+            // Only Content-Range (or previously cached full-resource metadata) can establish total size.
             val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(source)
-                ?: throw IOException("CDN 没有告知文件大小")
             val out = ByteArrayOutputStream(count.toInt().coerceAtMost(1 shl 20))
             val buf = ByteArray(32 shl 10)
             while (out.size() < count) {
@@ -203,13 +217,16 @@ class StreamSource(
     }
 }
 
-/** The file's size, from the response to a range request, or to a request for the whole file. */
+/** A partial response's Content-Length is segment length, not whole-file length. */
 private fun totalSize(headers: Map<String, List<String>>): Long? {
-    fun header(name: String) = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
-    header("Content-Range")?.let { cr ->
-        return cr.substringAfterLast('/', "").trim().toLongOrNull()?.takeIf { it > 0 }
-    }
-    return header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+    val contentRange = headers.entries
+        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+        ?.value?.firstOrNull()
+        ?.trim()
+        ?: return null
+    // Accept only a satisfied byte range with a concrete total; "bytes */123456" is not enough.
+    val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
+    return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
 
 /**
@@ -231,6 +248,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var upstream: DataSource? = null
     private var position = 0L // where the next byte read belongs in the file
     private var end = 0L // past the last byte wanted
+    private var fileSize: Long? = null
     private var source = 0
     private var tries = 0 // downloads of this range that broke off
     private var opened = false
@@ -242,15 +260,23 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         val f = s.prepare()
         stream = s
         layout = f.layout
+        fileSize = f.size
         position = dataSpec.position
-        if (position > f.size) throw IOException("超出文件末尾")
-        end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) f.size else minOf(f.size, position + dataSpec.length)
+        if (f.size != null && position > f.size) throw IOException("超出文件末尾")
+        val requestedEnd = if (dataSpec.length > Long.MAX_VALUE - position) Long.MAX_VALUE
+            else position + dataSpec.length.coerceAtLeast(0L)
+        end = when {
+            dataSpec.length == C.LENGTH_UNSET.toLong() -> f.size ?: Long.MAX_VALUE
+            f.size != null -> minOf(f.size, requestedEnd)
+            else -> requestedEnd
+        }
         source = s.good
         tries = 0
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
-        return end - position
+        return if (f.size == null && dataSpec.length == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong()
+            else end - position
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -280,6 +306,9 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 continue
             }
             if (n == C.RESULT_END_OF_INPUT) {
+                // Without a reliable total length, EOF is the only end marker some CDNs expose.
+                // Do not misreport a normal unknown-length stream end as a broken download.
+                if (fileSize == null) return C.RESULT_END_OF_INPUT
                 if (!again()) throw IOException("视频下载中断")
                 connect()
                 continue
@@ -304,7 +333,13 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             closeUpstream()
             val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
             try {
-                ds.open(DataSpec.Builder().setUri(s.sources[source]).setPosition(position).setLength(end - position).build())
+                val request = DataSpec.Builder().setUri(s.sources[source]).setPosition(position)
+                // Leave length unset for an unknown-size stream. Sending a Range ending at
+                // Long.MAX_VALUE is not portable across HTTP servers or cache implementations.
+                if (fileSize != null || spec?.length != C.LENGTH_UNSET.toLong()) {
+                    request.setLength(end - position)
+                }
+                ds.open(request.build())
                 upstream = ds
                 return
             } catch (e: IOException) {
@@ -343,6 +378,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             }
             stream = null
             layout = null
+            fileSize = null
         }
     }
 }
