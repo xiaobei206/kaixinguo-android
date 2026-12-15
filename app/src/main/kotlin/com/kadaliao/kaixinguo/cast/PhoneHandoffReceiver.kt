@@ -157,10 +157,11 @@ class PhoneHandoffReceiver(context: Context) {
             serviceName = "kaixinguo-" + deviceId.replace("-", "").take(8)
             serviceType = SERVICE_TYPE
             this.port = port
-            setAttribute("label", "开心果 Android")
+            val marketModel = RelayDeviceNames.currentPhoneModel().take(60)
+            setAttribute("label", marketModel)
             setAttribute("deviceid", deviceId)
             setAttribute("manufacturer", Build.MANUFACTURER.take(60))
-            setAttribute("model", Build.MODEL.take(60))
+            setAttribute("model", marketModel)
             setAttribute("code", deviceId.takeLast(6))
             setAttribute("protocol", PHONE_HANDOFF_PROTOCOL.toString())
         }

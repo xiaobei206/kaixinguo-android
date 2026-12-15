@@ -46,6 +46,25 @@ class PhoneHandoffProtocolTest {
         assertNull(parsePhoneHandoffRequest(" ".repeat(9 * 1024), deviceId))
     }
 
+    @Test
+    fun mapsRedmiCertificationCodesToReadableMarketNames() {
+        assertEquals("Redmi K50", RelayDeviceNames.readableModelName("Xiaomi 22041211AC"))
+        assertEquals("REDMI K80 Pro ALSC", RelayDeviceNames.readableModelName("24127RK2CC"))
+        assertEquals("REDMI K90 Pro Max ALSC", RelayDeviceNames.readableModelName("25102RK69C"))
+    }
+
+    @Test
+    fun usesHumanModelNameAndKeepsOnlyExistingCodeInPhoneDetail() {
+        assertEquals(
+            "Redmi K50",
+            RelayDeviceNames.discoveredDisplayName("开心果 Android", "Xiaomi", "22041211AC", true, "service"),
+        )
+        assertEquals(
+            "编号 a21521",
+            RelayDeviceNames.detail("Redmi K50", "Xiaomi", "Redmi K50", "a21521", true),
+        )
+    }
+
     private fun body(
         target: String,
         episode: Int = 2,

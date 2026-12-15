@@ -35,11 +35,7 @@ data class TvDevice(
 ) {
     val key: String get() = deviceId.ifBlank { serviceName }
     val detail: String
-        get() = listOf(
-            manufacturer.takeIf { it.isNotBlank() },
-            model.takeIf { it.isNotBlank() },
-            shortCode.takeIf { it.isNotBlank() }?.let { "编号 $it" },
-        ).filterNotNull().joinToString(" · ")
+        get() = RelayDeviceNames.detail(displayName, manufacturer, model, shortCode, isPhone)
 }
 
 data class TvHandoffPayload(
@@ -302,9 +298,10 @@ class TvDiscovery(context: Context) {
                         val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
                         val device = TvDevice(
                             deviceId = deviceId,
-                            displayName = attribute(info, "label").ifBlank {
-                                if (phone) "开心果 Android" else info.serviceName
-                            },
+                            displayName = RelayDeviceNames.discoveredDisplayName(
+                                attribute(info, "label"), attribute(info, "manufacturer"),
+                                attribute(info, "model"), phone, info.serviceName,
+                            ),
                             manufacturer = attribute(info, "manufacturer"),
                             model = attribute(info, "model"),
                             shortCode = attribute(info, "code"),
