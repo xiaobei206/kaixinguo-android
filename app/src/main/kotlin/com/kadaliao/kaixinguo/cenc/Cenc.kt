@@ -197,6 +197,8 @@ internal class Sample(
  * files keep before mdat and others after it.
  */
 private const val MAX_MOOV_SIZE_BYTES = 64L * 1024L * 1024L
+private const val MAX_AUX_SIZE_BYTES = 64L * 1024L * 1024L
+private const val MAX_SAMPLE_COUNT = 2_000_000L
 
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
     if (total < 8L) throw CencException("cenc: file too small")
@@ -212,12 +214,15 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
         if (hdr.size < 8) throw CencException("cenc: short box header at $off")
         var size = be32(hdr, 0)
         val type = fourCC(hdr, 4)
-        if (size == 1L && hdr.size >= 16) {
+        var headerSize = 8L
+        if (size == 1L) {
+            if (hdr.size < 16) throw CencException("cenc: short extended box header at $off")
             size = be64(hdr, 8)
+            headerSize = 16L
         } else if (size == 0L) {
             size = total - off
         }
-        if (size < 8 || off > total || size > total - off) {
+        if (size < headerSize || off < 0L || off > total || size > total - off) {
             throw CencException("cenc: bad box \"$type\" at $off")
         }
         if (type == "moov" && size > MAX_MOOV_SIZE_BYTES) {
@@ -346,7 +351,9 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
                 if (count < 12) throw CencException("cenc: bad stsz")
                 val fixed = be32(bytes, p0 + 4)
                 val n = be32(bytes, p0 + 8)
-                if (n > 50_000_000) throw CencException("cenc: bad stsz")
+                if (n > MAX_SAMPLE_COUNT || (fixed == 0L && n > (count - 12).toLong() / 4L)) {
+                    throw CencException("cenc: bad stsz")
+                }
                 t.sizes = LongArray(n.toInt()) { k ->
                     when {
                         fixed != 0L -> fixed
@@ -478,12 +485,25 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
         }
     }
     var total = 0L
-    for (k in 0 until n) total += size(k)
+    for (k in 0 until n) {
+        val itemSize = size(k).toLong()
+        if (itemSize < 0L || itemSize > MAX_AUX_SIZE_BYTES || total > MAX_AUX_SIZE_BYTES - itemSize) {
+            throw CencException("cenc: sample aux data exceeds 64 MiB")
+        }
+        total += itemSize
+    }
     val off = t.saioOffsets[0]
-    if (off >= moovOffset && off + total <= moovOffset + moov.size) {
+    if (off < 0L || off > Long.MAX_VALUE - total || moovOffset < 0L ||
+        moovOffset > Long.MAX_VALUE - moov.size.toLong()
+    ) {
+        throw CencException("cenc: bad saio offset")
+    }
+    val moovEnd = moovOffset + moov.size.toLong()
+    if (off >= moovOffset && off <= moovEnd && total <= moovEnd - off) {
         readInfo(t, moov, (off - moovOffset).toInt(), total.toInt(), n.toLong(), false, size)
     } else if (fetch != null) {
         val b = fetch.read(off, total)
+        if (b.size.toLong() != total) throw CencException("cenc: short sample aux data")
         readInfo(t, b, 0, b.size, n.toLong(), false, size)
     } else {
         throw CencException("cenc: sample info is outside moov")
