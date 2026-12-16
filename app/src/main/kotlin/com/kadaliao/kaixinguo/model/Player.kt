@@ -1271,11 +1271,7 @@ class Player internal constructor(
         val oldPage = page
         val oldNumber = number
         if (!previousAlreadyRecorded && oldPage != null) {
-            if (isAuto) {
-                record(oldPage, oldNumber, 0.0, 0.0, finished = true)
-            } else {
-                progress()
-            }
+            if (isAuto) record(oldPage, oldNumber, 0.0, 0.0, finished = true) else progress()
         }
         prefetchJob?.cancel()
         prefetchJob = null

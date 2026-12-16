@@ -22,9 +22,8 @@ class PlaybackService : MediaSessionService() {
         val app = application as KaixinguoApplication
         val model = app.model ?: return
         val player = model.player
-        // The video holds one episode at a time: the buttons either side
-        // move between episodes, as the player's swipes do.
-        val episodes = object : ForwardingPlayer(app.video.exo) {
+        fun wrap(active: androidx.media3.exoplayer.ExoPlayer): ForwardingPlayer =
+            object : ForwardingPlayer(active) {
             private val extra = listOf(
                 Player.COMMAND_SEEK_TO_NEXT,
                 Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
@@ -54,7 +53,8 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, episodes).setSessionActivity(open).build()
+        session = MediaSession.Builder(this, wrap(app.video.exo)).setSessionActivity(open).build()
+        app.video.onActivePlayerChanged = { nextPlayer -> session?.setPlayer(wrap(nextPlayer)) }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -67,6 +67,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         // The video belongs to the app, which goes on using it.
+        (application as? KaixinguoApplication)?.video?.onActivePlayerChanged = null
         session?.release()
         session = null
         super.onDestroy()
