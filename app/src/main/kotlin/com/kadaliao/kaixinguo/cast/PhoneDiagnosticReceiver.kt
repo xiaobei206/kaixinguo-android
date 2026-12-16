@@ -93,6 +93,7 @@ class PhoneDiagnosticReceiver(context: Context) {
         ThreadPoolExecutor.AbortPolicy(),
     )
     private val started = AtomicBoolean(false)
+    private val lifecycleLock = Any()
     @Volatile private var server: ServerSocket? = null
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var onReceived: ((PhoneDiagnosticReport) -> Unit)? = null
@@ -101,13 +102,25 @@ class PhoneDiagnosticReceiver(context: Context) {
         if (!started.compareAndSet(false, true)) return
         onReceived = received
         acceptExecutor.execute {
+            var bound: ServerSocket? = null
             try {
-                val socket = ServerSocket()
-                socket.reuseAddress = true
-                socket.bind(InetSocketAddress(0))
-                server = socket
+                val socket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0))
+                }
+                val mayRun = synchronized(lifecycleLock) {
+                    if (!started.get()) false else {
+                        server = socket
+                        true
+                    }
+                }
+                if (!mayRun) {
+                    runCatching { socket.close() }
+                    return@execute
+                }
+                bound = socket
                 registerService(socket.localPort)
-                while (!socket.isClosed) {
+                while (started.get() && !socket.isClosed) {
                     val client = socket.accept()
                     try {
                         clientExecutor.execute { handleClient(client) }
@@ -117,16 +130,25 @@ class PhoneDiagnosticReceiver(context: Context) {
                 }
             } catch (e: Exception) {
                 if (started.get()) Log.e(TAG, "diagnostic receiver stopped", e)
+            } finally {
+                bound?.let { socket ->
+                    synchronized(lifecycleLock) { if (server === socket) server = null }
+                    runCatching { socket.close() }
+                }
             }
         }
     }
 
     fun stop() {
-        started.set(false)
-        registration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
-        registration = null
-        runCatching { server?.close() }
-        server = null
+        val (oldRegistration, oldServer) = synchronized(lifecycleLock) {
+            started.set(false)
+            val current = registration to server
+            registration = null
+            server = null
+            current
+        }
+        oldRegistration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
+        runCatching { oldServer?.close() }
         onReceived = null
         acceptExecutor.shutdownNow()
         clientExecutor.shutdownNow()
@@ -142,7 +164,11 @@ class PhoneDiagnosticReceiver(context: Context) {
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                Log.i(TAG, "diagnostic receiver advertised: ${serviceInfo.serviceName}")
+                if (!started.get()) {
+                    runCatching { nsd.unregisterService(this) }
+                } else {
+                    Log.i(TAG, "diagnostic receiver advertised: ${serviceInfo.serviceName}")
+                }
             }
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Log.e(TAG, "NSD registration failed: $errorCode")
@@ -154,9 +180,18 @@ class PhoneDiagnosticReceiver(context: Context) {
                 Log.w(TAG, "NSD unregister failed: $errorCode")
             }
         }
-        registration = listener
+        val shouldRegister = synchronized(lifecycleLock) {
+            if (!started.get()) false else {
+                registration = listener
+                true
+            }
+        }
+        if (!shouldRegister) return
         runCatching { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener) }
-            .onFailure { Log.e(TAG, "unable to advertise diagnostics", it) }
+            .onFailure {
+                synchronized(lifecycleLock) { if (registration === listener) registration = null }
+                Log.e(TAG, "unable to advertise diagnostics", it)
+            }
     }
 
     private fun handleClient(socket: java.net.Socket) {
