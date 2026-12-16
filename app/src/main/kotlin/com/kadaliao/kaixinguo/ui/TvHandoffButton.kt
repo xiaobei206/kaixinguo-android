@@ -88,8 +88,10 @@ fun TvHandoffButton(
                 val fallback = model.history.get(id)?.takeIf { it.episode == player.number && !it.finished }?.position ?: 0.0
                 val seconds = if (raw.isFinite() && raw >= 0.0) raw else fallback
                 val snapshot = TvHandoffPayload(id, player.number, (seconds * 1000.0).toLong().coerceAtLeast(0L))
-                recent = snapshot
-                snapshot.save(context)
+                if (snapshot != recent) {
+                    recent = snapshot
+                    snapshot.save(context)
+                }
             }
             delay(2_000)
         }
