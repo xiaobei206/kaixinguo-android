@@ -294,6 +294,7 @@ class Player internal constructor(
         private set
     var lastTransitionWasAuto by mutableStateOf(false)
         private set
+    private var pendingAutoNext = false
     private var activeStreamUri: String? = null
     private var activeStreamEpisodeId: String? = null
     /** Previously played streams, oldest first; zero retention means the RAM LRU owns eviction. */
@@ -347,6 +348,8 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        val wasAutomaticNext = pendingAutoNext
+        pendingAutoNext = false
         val readyStandby = standbyTransition?.takeIf {
             app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY &&
                 it.seriesID == seriesID && it.episodeNumber == n && start == 0.0 && !paused &&
@@ -363,11 +366,11 @@ class Player internal constructor(
                     record(oldPage, oldNumber, oldPosition.takeIf { it.isFinite() } ?: 0.0,
                         oldDuration.takeIf { it.isFinite() } ?: 0.0, finished = false)
                 }
-                commitPreparedTransition(readyStandby, isAuto = false, previousAlreadyRecorded = true, fromStandby = true)
+                commitPreparedTransition(readyStandby, isAuto = wasAutomaticNext, previousAlreadyRecorded = true, fromStandby = true)
                 return
             }
         }
-        lastTransitionWasAuto = false
+        lastTransitionWasAuto = wasAutomaticNext
         clearTransitionState()
         prefetchJob?.cancel()
         prefetchJob = null
@@ -1361,7 +1364,10 @@ class Player internal constructor(
         episodeID = "" // the pause that follows the end is no progress
         record(sp, number, 0.0, 0.0, finished = true)
         clearTransitionState()
-        app.following(sp, number)?.let { play(it.first, it.second) }
+        app.following(sp, number)?.let {
+            pendingAutoNext = true
+            play(it.first, it.second)
+        }
     }
 
     private fun record(sp: SeriesPage, n: Int, position: Double, duration: Double, finished: Boolean) {
