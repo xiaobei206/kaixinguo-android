@@ -1185,6 +1185,7 @@ class Player internal constructor(
         val targetKey = nextSeriesId + "#" + nextNumber + "#" + mode.id
         if (preparingTransitionKey == targetKey) return
         preparingTransitionKey = targetKey
+        var resolvingEpisodeId: String? = null
         transitionStatus = if (mode == EpisodeTransitionMode.QUEUE) {
             "正在准备并排队第 " + nextNumber + " 集…"
         } else {
@@ -1205,8 +1206,10 @@ class Player internal constructor(
             if (nextSp.series == null || nextEp == null || !nextEp.playable || nextSp.isBook) {
                 transitionStatus = "下集信息未及时就绪，将回退经典切集"
                 preparingTransitionKey = null
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
                 return
             }
+            resolvingEpisodeId = nextEp.id
             val result = resolve(nextEp).result.await().getOrThrow()
             if (expired(result.playback)) {
                 futures.remove(nextEp.id)
@@ -1252,8 +1255,17 @@ class Player internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            resolvingEpisodeId?.let { futures.remove(it) }
             debugLog { "transition prepare failed: " + e.javaClass.simpleName }
             transitionStatus = "下集准备失败，届时回退经典切集"
+            // Do not hammer a failing source. Allow a paced retry for the same episode,
+            // but only if the current episode and selected engine are still unchanged.
+            if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+            ) {
+                delay(1_500)
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+            }
         } finally {
             preparingTransitionKey = null
         }
