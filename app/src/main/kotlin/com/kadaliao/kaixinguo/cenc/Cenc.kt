@@ -198,7 +198,7 @@ internal class Sample(
  */
 private const val MAX_MOOV_SIZE_BYTES = 64L * 1024L * 1024L
 private const val MAX_AUX_SIZE_BYTES = 64L * 1024L * 1024L
-private const val MAX_SAMPLE_COUNT = 2_000_000L
+private const val MAX_SAMPLE_COUNT = 500_000L
 
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
     if (total < 8L) throw CencException("cenc: file too small")
