@@ -10,6 +10,25 @@ import org.junit.Test
 
 class PlaybackFailureTest {
     @Test
+    fun sanitizerRedactsSecretWithoutConsumingFollowingFields() {
+        val safe = sanitizeDiagnosticText("token=very-secret status=ready attempt=3")
+        assertFalse(safe.contains("very-secret"))
+        assertTrue(safe.contains("status=ready"))
+        assertTrue(safe.contains("attempt=3"))
+    }
+
+    @Test
+    fun sdkDiagnosticsKeepsPatchedProfileIdentityEvents() {
+        val catalog = "catalog profile: unique-catalog-profile-test"
+        val playback = "active playback profile refreshed: unique-playback-profile-test"
+        SdkDiagnostics.record(catalog)
+        SdkDiagnostics.record(playback)
+        val messages = SdkDiagnostics.snapshot().map { it.message }
+        assertTrue(messages.any { it.contains("unique-catalog-profile-test") })
+        assertTrue(messages.any { it.contains("unique-playback-profile-test") })
+    }
+
+    @Test
     fun preservesServerBusinessCodeAndMessageFromSdkError() {
         val error = OpenhongguoException(
             ErrorCode.PARAM_INVALID,
