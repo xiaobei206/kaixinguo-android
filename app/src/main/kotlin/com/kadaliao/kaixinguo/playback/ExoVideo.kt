@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -46,6 +47,7 @@ class ExoVideo(
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
     private val slots = arrayOfNulls<ExoPlayer>(2)
+    private val slotMeta = arrayOf(SlotPlaybackMetadata(), SlotPlaybackMetadata())
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingOldSlotStop: Runnable? = null
     override var activeSlot by mutableIntStateOf(0)
@@ -71,6 +73,7 @@ class ExoVideo(
     private var standbyPrerenderFirstFrame = false
     private var switchMeasureStartNanos = 0L
     private var measuringFirstFrame = false
+    private var suppressStatusCallbacks = false
 
     init { slots[0] = buildPlayer(0, handleAudioFocus = true, fastStart = false) }
 
@@ -94,18 +97,29 @@ class ExoVideo(
         return slots[slot] ?: buildPlayer(slot, handleAudioFocus = false, fastStart = true).also { slots[slot] = it }
     }
 
+    private fun replaySlotDiagnostics(slot: Int) {
+        slotMeta[slot].replay(
+            onVideoFormat = { PlaybackDiagnostics.onVideoFormat(it) },
+            onAudioFormat = { PlaybackDiagnostics.onAudioFormat(it) },
+            onDecoderInitialized = { PlaybackDiagnostics.onDecoderInitialized(it) },
+        )
+    }
+
     private fun attachListeners(player: ExoPlayer, slot: Int) {
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
                 if (slot == activeSlot) PlaybackDiagnostics.onBandwidthEstimate(bitrateEstimate)
             }
             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
+                slotMeta[slot].videoFormat = format
                 if (slot == activeSlot) PlaybackDiagnostics.onVideoFormat(format)
             }
             override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
+                slotMeta[slot].audioFormat = format
                 if (slot == activeSlot) PlaybackDiagnostics.onAudioFormat(format)
             }
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                slotMeta[slot].decoderName = decoderName
                 if (slot == activeSlot) PlaybackDiagnostics.onDecoderInitialized(decoderName)
             }
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
@@ -133,9 +147,12 @@ class ExoVideo(
                 queuedItemMeta = null
                 val oldIndex = player.currentMediaItemIndex
                 if (oldIndex > 0) player.removeMediaItems(0, oldIndex)
-                switchMeasureStartNanos = System.nanoTime()
-                measuringFirstFrame = true
+                // A queued transition may reuse the existing decoder and emit no new first-frame event.
+                lastSwitchLatencyMs = 0L
+                switchMeasureStartNanos = 0L
+                measuringFirstFrame = false
                 PlaybackDiagnostics.beginMedia(queued.episodeId, queued.uri, queued.quality, queued.codec, queued.width, queued.height, queued.bitrate)
+                replaySlotDiagnostics(slot)
                 PlaybackDiagnostics.recordEvent("方案 A 队列自动衔接至 episode=" + queued.episodeId)
                 listener?.transitionedToQueued(queued.episodeId)
             }
@@ -189,7 +206,7 @@ class ExoVideo(
                 val now = computeStatus(this@ExoVideo.exo)
                 if (now != status) {
                     status = now
-                    listener?.statusChanged()
+                    if (!suppressStatusCallbacks) listener?.statusChanged()
                 }
             }
         })
@@ -236,18 +253,22 @@ class ExoVideo(
         if (transitionMode != EpisodeTransitionMode.DUAL_RELAY) return
         pendingOldSlotStop?.let(mainHandler::removeCallbacks)
         pendingOldSlotStop = null
+        val standbySlot = 1 - activeSlot
         val standby = ensureStandbyPlayer()
+        slotMeta[standbySlot].clear()
         shouldAttachStandbySurface = true
         standbyItemMeta = item
         standbyReadyEpisodeId = null
         standbyFirstFrameEpisodeId = null
-        standbyPrerenderFirstFrame = prerenderFirstFrame
+        val warmup = standbyWarmupPlan(prerenderFirstFrame)
+        standbyPrerenderFirstFrame = warmup.observeFirstFrame
         standby.setAudioAttributes(audioAttributes, false)
         standby.volume = 0f
-        standby.playWhenReady = false
+        standby.playWhenReady = warmup.playWhenReady
         standby.setMediaItem(buildMediaItem(item), 0L)
         standby.prepare()
-        if (prerenderFirstFrame) standby.play()
+        // Never play the muted standby merely to force a first frame. With no Surface
+        // (screen off / TextureView not attached), that silently consumes the next episode.
         PlaybackDiagnostics.recordEvent("方案 B 副核开始预热：episode=" + item.episodeId + "；prerender=" + prerenderFirstFrame)
     }
 
@@ -259,7 +280,9 @@ class ExoVideo(
         standbyFirstFrameEpisodeId = null
         standbyPrerenderFirstFrame = false
         shouldAttachStandbySurface = false
-        val standby = slots[1 - activeSlot] ?: return
+        val standbySlot = 1 - activeSlot
+        slotMeta[standbySlot].clear()
+        val standby = slots[standbySlot] ?: return
         standby.pause()
         standby.stop()
         standby.clearMediaItems()
@@ -278,60 +301,79 @@ class ExoVideo(
         val newSlot = 1 - oldSlot
         val oldPlayer = slots[oldSlot] ?: return false
         val newPlayer = slots[newSlot] ?: return false
-        if (newPlayer.currentMediaItem?.mediaId != episodeId || newPlayer.playbackState != Player.STATE_READY || standbyReadyEpisodeId != episodeId) return false
+        if (newPlayer.currentMediaItem?.mediaId != episodeId ||
+            newPlayer.playbackState != Player.STATE_READY ||
+            standbyReadyEpisodeId != episodeId
+        ) return false
 
         val firstFrameReady = standbyFirstFrameEpisodeId == episodeId
         val startedAt = System.nanoTime()
-        oldPlayer.pause()
-        oldPlayer.setAudioAttributes(audioAttributes, false)
-        oldPlayer.volume = 0f
-        newPlayer.setAudioAttributes(audioAttributes, true)
-        newPlayer.volume = 1f
-        newPlayer.setPlaybackSpeed(speed)
-        activeSlot = newSlot
-        shouldAttachStandbySurface = false
-        standbyItemMeta = null
-        standbyReadyEpisodeId = null
-        standbyFirstFrameEpisodeId = null
-        standbyPrerenderFirstFrame = false
-        queuedItemMeta = null
-        newPlayer.play()
-        status = computeStatus(newPlayer)
-        if (firstFrameReady) {
-            // This measures handoff dispatch; the new TextureView already holds a prerendered frame.
-            lastSwitchLatencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
-            measuringFirstFrame = false
-        } else {
-            switchMeasureStartNanos = startedAt
-            measuringFirstFrame = true
-        }
-        PlaybackDiagnostics.beginMedia(meta.episodeId, meta.uri, meta.quality, meta.codec, meta.width, meta.height, meta.bitrate)
-        PlaybackDiagnostics.recordEvent("方案 B 双核接力完成：newSlot=" + newSlot + "；episode=" + meta.episodeId + "；firstFrameReady=" + firstFrameReady)
-        val size = newPlayer.videoSize
-        if (size.width > 0 && size.height > 0) {
-            aspect = size.width * size.pixelWidthHeightRatio / size.height
-            listener?.aspectChanged(aspect)
-        }
-        onActivePlayerChanged?.invoke(newPlayer)
-        listener?.statusChanged()
-        pendingOldSlotStop?.let(mainHandler::removeCallbacks)
-        val stopTask = object : Runnable {
-            override fun run() {
-                if (pendingOldSlotStop === this) pendingOldSlotStop = null
-                // A new standby preparation may have claimed the old slot during this delay.
-                if (activeSlot == newSlot && slots[oldSlot] === oldPlayer && standbyItemMeta == null) {
-                    runCatching { oldPlayer.stop(); oldPlayer.clearMediaItems() }
+        suppressStatusCallbacks = true
+        try {
+            oldPlayer.pause()
+            oldPlayer.setAudioAttributes(audioAttributes, false)
+            oldPlayer.volume = 0f
+            // A future refactor or older player state must not hand off after consuming the intro.
+            if (newPlayer.currentPosition > 250L) newPlayer.seekTo(0L)
+            newPlayer.setAudioAttributes(audioAttributes, true)
+            newPlayer.volume = 1f
+            newPlayer.setPlaybackSpeed(speed)
+            activeSlot = newSlot
+            shouldAttachStandbySurface = false
+            standbyItemMeta = null
+            standbyReadyEpisodeId = null
+            standbyFirstFrameEpisodeId = null
+            standbyPrerenderFirstFrame = false
+            queuedItemMeta = null
+            newPlayer.play()
+            status = computeStatus(newPlayer)
+            if (firstFrameReady) {
+                // This measures handoff dispatch; the new TextureView already holds a prerendered frame.
+                lastSwitchLatencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
+                measuringFirstFrame = false
+                switchMeasureStartNanos = 0L
+            } else {
+                switchMeasureStartNanos = startedAt
+                measuringFirstFrame = true
+            }
+            PlaybackDiagnostics.beginMedia(meta.episodeId, meta.uri, meta.quality, meta.codec, meta.width, meta.height, meta.bitrate)
+            replaySlotDiagnostics(newSlot)
+            PlaybackDiagnostics.recordEvent("方案 B 双核接力完成：newSlot=" + newSlot + "；episode=" + meta.episodeId + "；firstFrameReady=" + firstFrameReady)
+            val size = newPlayer.videoSize
+            if (size.width > 0 && size.height > 0) {
+                aspect = size.width * size.pixelWidthHeightRatio / size.height
+                // Player metadata is committed by the caller immediately after this method returns.
+                // Defer the aspect callback until that commit has completed.
+                mainHandler.post {
+                    if (activeSlot == newSlot && slots[newSlot]?.currentMediaItem?.mediaId == episodeId) {
+                        listener?.aspectChanged(aspect)
+                    }
                 }
             }
+            // PlaybackService must switch its MediaSession to the new ExoPlayer here.
+            onActivePlayerChanged?.invoke(newPlayer)
+            pendingOldSlotStop?.let(mainHandler::removeCallbacks)
+            val stopTask = object : Runnable {
+                override fun run() {
+                    if (pendingOldSlotStop === this) pendingOldSlotStop = null
+                    if (activeSlot == newSlot && slots[oldSlot] === oldPlayer && standbyItemMeta == null) {
+                        runCatching { oldPlayer.stop(); oldPlayer.clearMediaItems() }
+                        slotMeta[oldSlot].clear()
+                    }
+                }
+            }
+            pendingOldSlotStop = stopTask
+            mainHandler.postDelayed(stopTask, 80L)
+            return true
+        } finally {
+            suppressStatusCallbacks = false
         }
-        pendingOldSlotStop = stopTask
-        mainHandler.postDelayed(stopTask, 80L)
-        return true
     }
 
     override fun load(item: VideoItem, start: Double) {
         clearQueuedNext()
         clearStandby()
+        slotMeta[activeSlot].clear()
         switchMeasureStartNanos = System.nanoTime()
         measuringFirstFrame = true
         PlaybackDiagnostics.beginMedia(item.episodeId, item.uri, item.quality, item.codec, item.width, item.height, item.bitrate)
