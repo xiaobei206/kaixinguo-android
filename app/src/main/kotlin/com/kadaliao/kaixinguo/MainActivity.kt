@@ -608,6 +608,12 @@ class MainActivity : ComponentActivity() {
                 Log.e("KaixinguoUpdater", "Download or install submission failed", e)
                 updateState = UpdateUiState.Failed(info, e.message ?: "未知错误", sessionId)
             } finally {
+                // withContext(NonCancellable) may finish session creation after the parent job
+                // is cancelled; abandon the returned session here even if cancellation prevents
+                // the normal post-install branch from running.
+                if (thisJob.isCancelled) {
+                    sessionId?.let { AppUpdater.abandonInstallSession(this@MainActivity, it) }
+                }
                 if (updateJob === thisJob) updateJob = null
             }
         }
