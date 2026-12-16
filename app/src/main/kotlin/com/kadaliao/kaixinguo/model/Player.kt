@@ -338,7 +338,6 @@ class Player internal constructor(
                     if (app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY) {
                         transitionStatus = "副核预热失败，届时回退经典切集"
                     }
-                    transitionAttemptedKey = null
                 }
             }
         }
