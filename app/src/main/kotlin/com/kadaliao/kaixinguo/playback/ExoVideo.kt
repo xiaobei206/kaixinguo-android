@@ -4,8 +4,14 @@ package com.kadaliao.kaixinguo.playback
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
-import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -15,84 +21,164 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.kadaliao.kaixinguo.model.EpisodeTransitionMode
 import com.kadaliao.kaixinguo.model.TimeControl
 import com.kadaliao.kaixinguo.model.Video
-import com.kadaliao.kaixinguo.model.VideoItem
 import com.kadaliao.kaixinguo.model.VideoFailureDetails
-import com.kadaliao.kaixinguo.model.sanitizeDiagnosticText
+import com.kadaliao.kaixinguo.model.VideoItem
 import com.kadaliao.kaixinguo.model.VideoListener
 import com.kadaliao.kaixinguo.model.debugLog
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.setValue
+import com.kadaliao.kaixinguo.model.sanitizeDiagnosticText
 
-/**
- * ExoVideo plays the episodes with ExoPlayer, reading each through
- * [CencDataSource]. It is made once, for the whole app: the player's
- * screen, picture in picture and the media session all show the same one.
- */
-class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Factory) : Video {
-    val exo: ExoPlayer = ExoPlayer.Builder(context)
-        .setRenderersFactory(
-            // A device whose hardware decoder fails on a stream falls back to another.
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true),
-        )
-        .setMediaSourceFactory(ProgressiveMediaSource.Factory(CencDataSource.Factory(registry, http)))
-        .setAudioAttributes(
-            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            true,
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
+/** Owns the active slot; the standby player is lazy so classic mode keeps one decoder. */
+class ExoVideo(
+    private val context: Context,
+    private val registry: StreamRegistry,
+    private val http: DataSource.Factory,
+) : Video {
+    private val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
+    private val slots = arrayOfNulls<ExoPlayer>(2)
+    override var activeSlot by mutableIntStateOf(0)
+        private set
+    val exo: ExoPlayer get() = slots[activeSlot]!!
+    fun playerAt(slot: Int): ExoPlayer? = slots.getOrNull(slot)
+    var transitionMode by mutableStateOf(EpisodeTransitionMode.CLASSIC)
+        private set
+    var shouldAttachStandbySurface by mutableStateOf(false)
+        private set
+    var onActivePlayerChanged: ((ExoPlayer) -> Unit)? = null
 
     override var listener: VideoListener? = null
-    override var status = TimeControl.PAUSED
+    override var status: TimeControl = TimeControl.PAUSED
+        private set
+    override var lastSwitchLatencyMs by mutableStateOf<Long?>(null)
         private set
 
-    init {
-        exo.addAnalyticsListener(object : AnalyticsListener {
+    private var queuedItemMeta: VideoItem? = null
+    private var standbyItemMeta: VideoItem? = null
+    private var standbyReadyEpisodeId: String? = null
+    private var standbyFirstFrameEpisodeId: String? = null
+    private var standbyPrerenderFirstFrame = false
+    private var switchMeasureStartNanos = 0L
+    private var measuringFirstFrame = false
+
+    init { slots[0] = buildPlayer(0, handleAudioFocus = true, fastStart = false) }
+
+    private fun buildPlayer(slot: Int, handleAudioFocus: Boolean, fastStart: Boolean): ExoPlayer {
+        val builder = ExoPlayer.Builder(context)
+            .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setMediaSourceFactory(ProgressiveMediaSource.Factory(CencDataSource.Factory(registry, http)))
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+        if (fastStart) {
+            builder.setLoadControl(
+                DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 15_000, 250, 500).build(),
+            )
+        }
+        return builder.build().also { attachListeners(it, slot) }
+    }
+
+    private fun ensureStandbyPlayer(): ExoPlayer {
+        val slot = 1 - activeSlot
+        return slots[slot] ?: buildPlayer(slot, handleAudioFocus = false, fastStart = true).also { slots[slot] = it }
+    }
+
+    private fun attachListeners(player: ExoPlayer, slot: Int) {
+        player.addAnalyticsListener(object : AnalyticsListener {
             override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
-                PlaybackDiagnostics.onBandwidthEstimate(bitrateEstimate)
+                if (slot == activeSlot) PlaybackDiagnostics.onBandwidthEstimate(bitrateEstimate)
             }
             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
-                PlaybackDiagnostics.onVideoFormat(format)
+                if (slot == activeSlot) PlaybackDiagnostics.onVideoFormat(format)
             }
             override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
-                PlaybackDiagnostics.onAudioFormat(format)
+                if (slot == activeSlot) PlaybackDiagnostics.onAudioFormat(format)
             }
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
-                PlaybackDiagnostics.onDecoderInitialized(decoderName)
+                if (slot == activeSlot) PlaybackDiagnostics.onDecoderInitialized(decoderName)
             }
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
-                PlaybackDiagnostics.onDroppedVideoFrames(droppedFrames)
+                if (slot == activeSlot) PlaybackDiagnostics.onDroppedVideoFrames(droppedFrames)
             }
         })
-        exo.addListener(object : Player.Listener {
+        player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                PlaybackDiagnostics.recordEvent("ExoPlayer playbackState=" + stateLabel(playbackState) + "；position=" + exo.currentPosition + "ms；buffered=" + exo.bufferedPosition + "ms")
-                if (playbackState == Player.STATE_ENDED) listener?.ended()
+                if (slot != activeSlot) {
+                    val prepared = standbyItemMeta
+                    if (playbackState == Player.STATE_READY && prepared != null && player.currentMediaItem?.mediaId == prepared.episodeId) {
+                        standbyReadyEpisodeId = prepared.episodeId
+                        PlaybackDiagnostics.recordEvent("双核副播放器缓冲就绪：episode=" + prepared.episodeId)
+                    }
+                    return
+                }
+                PlaybackDiagnostics.recordEvent("ExoPlayer[slot=" + slot + "] playbackState=" + stateLabel(playbackState) +
+                    "；position=" + player.currentPosition + "ms；buffered=" + player.bufferedPosition + "ms")
+                if (playbackState == Player.STATE_ENDED && player.currentMediaItemIndex >= player.mediaItemCount - 1) listener?.ended()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (slot != activeSlot || reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || mediaItem == null) return
+                val queued = queuedItemMeta?.takeIf { it.episodeId == mediaItem.mediaId } ?: return
+                queuedItemMeta = null
+                val oldIndex = player.currentMediaItemIndex
+                if (oldIndex > 0) player.removeMediaItems(0, oldIndex)
+                switchMeasureStartNanos = System.nanoTime()
+                measuringFirstFrame = true
+                PlaybackDiagnostics.beginMedia(queued.episodeId, queued.uri, queued.quality, queued.codec, queued.width, queued.height, queued.bitrate)
+                PlaybackDiagnostics.recordEvent("方案 A 队列自动衔接至 episode=" + queued.episodeId)
+                listener?.transitionedToQueued(queued.episodeId)
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (slot == activeSlot) {
+                    if (measuringFirstFrame && switchMeasureStartNanos > 0L) {
+                        lastSwitchLatencyMs = ((System.nanoTime() - switchMeasureStartNanos) / 1_000_000L).coerceAtLeast(0L)
+                        measuringFirstFrame = false
+                    }
+                    return
+                }
+                val prepared = standbyItemMeta ?: return
+                if (player.currentMediaItem?.mediaId != prepared.episodeId) return
+                standbyFirstFrameEpisodeId = prepared.episodeId
+                PlaybackDiagnostics.recordEvent("双核副播放器首帧已渲染：episode=" + prepared.episodeId)
+                if (standbyPrerenderFirstFrame) {
+                    player.pause()
+                    player.seekTo(0L)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val details = failureDetails(error)
+                if (slot != activeSlot) {
+                    PlaybackDiagnostics.recordEvent("双核副播放器预热失败，已静默回退：" + error.errorCodeName)
+                    debugLog { "standby exo failed silently: " + error.errorCodeName }
+                    clearStandby()
+                    return
+                }
+                val details = failureDetails(player, error)
                 PlaybackDiagnostics.recordEvent("ExoPlayer error：" + error.errorCodeName + "；" + (error.message ?: error.cause?.message ?: "no message"))
-                debugLog { "exo: ${error.errorCodeName}: ${error.cause}" }
+                debugLog { "exo: " + error.errorCodeName + ": " + error.cause }
                 listener?.failed(describe(error), isDecoderFailure(error), details)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
+                if (slot == activeSlot && videoSize.width > 0 && videoSize.height > 0) {
                     aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
                     listener?.aspectChanged(aspect)
                 }
             }
 
             override fun onEvents(player: Player, events: Player.Events) {
-                val now = computeStatus()
+                if (slot != activeSlot) return
+                val now = computeStatus(this@ExoVideo.exo)
                 if (now != status) {
                     status = now
                     listener?.statusChanged()
@@ -101,68 +187,209 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
         })
     }
 
+    override fun configureTransitionEngine(mode: EpisodeTransitionMode) {
+        if (transitionMode == mode) return
+        transitionMode = mode
+        if (mode != EpisodeTransitionMode.QUEUE) clearQueuedNext()
+        if (mode != EpisodeTransitionMode.DUAL_RELAY) {
+            clearStandby()
+            val standbySlot = 1 - activeSlot
+            slots[standbySlot]?.release()
+            slots[standbySlot] = null
+        }
+    }
 
-    private fun failureDetails(error: PlaybackException): VideoFailureDetails {
+    private fun buildMediaItem(item: VideoItem): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(item.title).setArtist(item.subtitle).setSubtitle(item.subtitle).setDisplayTitle(item.title)
+            .apply {
+                if (item.artwork != null) setArtworkData(item.artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                else if (item.artworkUri.isNotEmpty()) setArtworkUri(Uri.parse(item.artworkUri))
+            }.build()
+        return MediaItem.Builder().setUri(item.uri).setMediaId(item.episodeId).setMimeType(MimeTypes.VIDEO_MP4)
+            .setMediaMetadata(metadata).build()
+    }
+
+    override fun queueNext(item: VideoItem) {
+        if (transitionMode != EpisodeTransitionMode.QUEUE || exo.mediaItemCount == 0) return
+        if (exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
+        queuedItemMeta = item
+        exo.addMediaItem(buildMediaItem(item))
+        PlaybackDiagnostics.recordEvent("方案 A 已将下集排入队列：episode=" + item.episodeId)
+    }
+
+    override fun clearQueuedNext() {
+        queuedItemMeta = null
+        val current = slots[activeSlot] ?: return
+        if (current.mediaItemCount > 1) current.removeMediaItems(1, current.mediaItemCount)
+    }
+
+    override fun prepareStandby(item: VideoItem, prerenderFirstFrame: Boolean) {
+        if (transitionMode != EpisodeTransitionMode.DUAL_RELAY) return
+        val standby = ensureStandbyPlayer()
+        shouldAttachStandbySurface = true
+        standbyItemMeta = item
+        standbyReadyEpisodeId = null
+        standbyFirstFrameEpisodeId = null
+        standbyPrerenderFirstFrame = prerenderFirstFrame
+        standby.setAudioAttributes(audioAttributes, false)
+        standby.volume = 0f
+        standby.playWhenReady = false
+        standby.setMediaItem(buildMediaItem(item), 0L)
+        standby.prepare()
+        if (prerenderFirstFrame) standby.play()
+        PlaybackDiagnostics.recordEvent("方案 B 副核开始预热：episode=" + item.episodeId + "；prerender=" + prerenderFirstFrame)
+    }
+
+    override fun clearStandby() {
+        standbyItemMeta = null
+        standbyReadyEpisodeId = null
+        standbyFirstFrameEpisodeId = null
+        standbyPrerenderFirstFrame = false
+        shouldAttachStandbySurface = false
+        val standby = slots[1 - activeSlot] ?: return
+        standby.pause()
+        standby.stop()
+        standby.clearMediaItems()
+    }
+
+    override fun isStandbyReady(episodeId: String): Boolean {
+        val standby = slots[1 - activeSlot] ?: return false
+        return standbyReadyEpisodeId == episodeId && standby.currentMediaItem?.mediaId == episodeId && standby.playbackState == Player.STATE_READY
+    }
+
+    override fun isStandbyFirstFrameRendered(episodeId: String): Boolean = standbyFirstFrameEpisodeId == episodeId
+
+    override fun swapToStandby(episodeId: String, speed: Float): Boolean {
+        val meta = standbyItemMeta?.takeIf { it.episodeId == episodeId } ?: return false
+        val oldSlot = activeSlot
+        val newSlot = 1 - oldSlot
+        val oldPlayer = slots[oldSlot] ?: return false
+        val newPlayer = slots[newSlot] ?: return false
+        if (newPlayer.currentMediaItem?.mediaId != episodeId || newPlayer.playbackState != Player.STATE_READY || standbyReadyEpisodeId != episodeId) return false
+
+        val firstFrameReady = standbyFirstFrameEpisodeId == episodeId
+        val startedAt = System.nanoTime()
+        oldPlayer.pause()
+        oldPlayer.setAudioAttributes(audioAttributes, false)
+        oldPlayer.volume = 0f
+        newPlayer.setAudioAttributes(audioAttributes, true)
+        newPlayer.volume = 1f
+        newPlayer.setPlaybackSpeed(speed)
+        activeSlot = newSlot
+        shouldAttachStandbySurface = false
+        standbyItemMeta = null
+        standbyReadyEpisodeId = null
+        standbyFirstFrameEpisodeId = null
+        standbyPrerenderFirstFrame = false
+        queuedItemMeta = null
+        newPlayer.play()
+        status = computeStatus(newPlayer)
+        if (firstFrameReady) {
+            // This measures handoff dispatch; the new TextureView already holds a prerendered frame.
+            lastSwitchLatencyMs = ((System.nanoTime() - startedAt) / 1_000_000L).coerceAtLeast(0L)
+            measuringFirstFrame = false
+        } else {
+            switchMeasureStartNanos = startedAt
+            measuringFirstFrame = true
+        }
+        PlaybackDiagnostics.beginMedia(meta.episodeId, meta.uri, meta.quality, meta.codec, meta.width, meta.height, meta.bitrate)
+        PlaybackDiagnostics.recordEvent("方案 B 双核接力完成：newSlot=" + newSlot + "；episode=" + meta.episodeId + "；firstFrameReady=" + firstFrameReady)
+        val size = newPlayer.videoSize
+        if (size.width > 0 && size.height > 0) {
+            aspect = size.width * size.pixelWidthHeightRatio / size.height
+            listener?.aspectChanged(aspect)
+        }
+        onActivePlayerChanged?.invoke(newPlayer)
+        listener?.statusChanged()
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (activeSlot == newSlot && slots[oldSlot] === oldPlayer) {
+                runCatching { oldPlayer.stop(); oldPlayer.clearMediaItems() }
+            }
+        }, 80L)
+        return true
+    }
+
+    override fun load(item: VideoItem, start: Double) {
+        clearQueuedNext()
+        clearStandby()
+        switchMeasureStartNanos = System.nanoTime()
+        measuringFirstFrame = true
+        PlaybackDiagnostics.beginMedia(item.episodeId, item.uri, item.quality, item.codec, item.width, item.height, item.bitrate)
+        exo.setAudioAttributes(audioAttributes, true)
+        exo.volume = 1f
+        exo.setMediaItem(buildMediaItem(item), (start * 1000).toLong().coerceAtLeast(0L))
+        exo.prepare()
+    }
+
+    override fun clear() {
+        clearQueuedNext()
+        clearStandby()
+        exo.stop()
+        exo.clearMediaItems()
+    }
+
+    override fun play() {
+        if (exo.playbackState == Player.STATE_IDLE && exo.currentMediaItem != null) exo.prepare()
+        exo.play()
+    }
+    override fun pause() = exo.pause()
+    override fun seek(seconds: Double) = exo.seekTo((seconds * 1000).toLong().coerceAtLeast(0L))
+    override val hasItem: Boolean get() = exo.currentMediaItem != null
+    override val position: Double get() = if (hasItem) exo.currentPosition / 1000.0 else Double.NaN
+    override val duration: Double get() = exo.duration.let { if (it == C.TIME_UNSET || it <= 0L) Double.NaN else it / 1000.0 }
+    override val wantsToPlay: Boolean get() = exo.playWhenReady
+    override var speed: Float
+        get() = exo.playbackParameters.speed
+        set(value) = exo.setPlaybackSpeed(value)
+
+    var aspect by mutableFloatStateOf(9f / 16f)
+        private set
+
+    private fun computeStatus(player: ExoPlayer): TimeControl = when {
+        !player.playWhenReady || player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED -> TimeControl.PAUSED
+        player.isPlaying -> TimeControl.PLAYING
+        else -> TimeControl.WAITING
+    }
+
+    private fun failureDetails(player: ExoPlayer, error: PlaybackException): VideoFailureDetails {
         val causes = generateSequence(error as Throwable) { it.cause }.take(8).toList()
         val responseException = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
-        val dataSpec = causes.firstNotNullOfOrNull {
-            (it as? HttpDataSource.HttpDataSourceException)?.dataSpec
-        }
+        val dataSpec = causes.firstNotNullOfOrNull { (it as? HttpDataSource.HttpDataSourceException)?.dataSpec }
         val requestUri = dataSpec?.uri?.toString()?.let(::safeMediaUri)
         val method = dataSpec?.httpMethodString ?: "未知"
         val statusFromMessage = Regex("""(?i)(?:response code|HTTP)[: ]+([0-9]{3})""")
             .find(causes.joinToString(" ") { it.message.orEmpty() })?.groupValues?.get(1)?.toIntOrNull()
         val httpStatus = responseException?.responseCode ?: statusFromMessage
-        val allowedHeaders = setOf(
-            "content-type", "content-length", "content-range", "accept-ranges", "content-encoding",
-            "server", "age", "via", "x-cache", "date", "retry-after", "cf-ray", "x-request-id", "x-tt-logid",
-        )
+        val allowedHeaders = setOf("content-type", "content-length", "content-range", "accept-ranges", "content-encoding",
+            "server", "age", "via", "x-cache", "date", "retry-after", "cf-ray", "x-request-id", "x-tt-logid")
         val safeHeaders = responseException?.headerFields.orEmpty().entries.flatMap { (rawName, rawValues) ->
             val name = rawName?.trim().orEmpty()
             if (name.lowercase() !in allowedHeaders) emptyList()
-            else rawValues.orEmpty().filterNotNull().map { "$name: ${sanitizeDiagnosticText(it)}" }
+            else rawValues.orEmpty().filterNotNull().map { name + ": " + sanitizeDiagnosticText(it) }
         }.take(24)
         val snapshot = PlaybackDiagnostics.snapshot()
-        val duration = exo.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it >= 0L }
-        val currentItemUri = exo.currentMediaItem?.localConfiguration?.uri?.toString()
+        val duration = player.duration.takeIf { it != C.TIME_UNSET && it >= 0L }
+        val currentItemUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
         return VideoFailureDetails(
-            errorCode = error.errorCode,
-            errorCodeName = error.errorCodeName,
-            exceptionType = error.javaClass.name,
+            errorCode = error.errorCode, errorCodeName = error.errorCodeName, exceptionType = error.javaClass.name,
             exceptionMessage = sanitizeDiagnosticText(error.message ?: error.cause?.message ?: error.toString()),
             causeChain = causes.map { sanitizeDiagnosticText(it.javaClass.name + ": " + (it.message ?: "no message")) },
             stackTrace = error.stackTrace.take(48).map { sanitizeDiagnosticText(it.toString()) },
-            mediaUri = currentItemUri?.let(::safeMediaUri),
-            requestUri = requestUri,
-            requestMethod = method.takeIf { requestUri != null },
-            requestPosition = dataSpec?.position,
-            requestLength = dataSpec?.length,
-            httpStatus = httpStatus,
+            mediaUri = currentItemUri?.let(::safeMediaUri), requestUri = requestUri,
+            requestMethod = method.takeIf { requestUri != null }, requestPosition = dataSpec?.position,
+            requestLength = dataSpec?.length, httpStatus = httpStatus,
             httpResponseMessage = responseException?.responseMessage?.let(::sanitizeDiagnosticText),
-            responseHeaders = safeHeaders,
-            currentPositionMs = exo.currentPosition.coerceAtLeast(0L),
-            bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L),
-            durationMs = duration,
-            playbackState = stateLabel(exo.playbackState),
-            playWhenReady = exo.playWhenReady,
-            isPlaying = exo.isPlaying,
-            isLoading = exo.isLoading,
-            connectionSpeedBps = snapshot.connectionSpeedBps,
-            networkBytesLast20Seconds = snapshot.networkBytesLast20Seconds,
-            totalNetworkBytes = snapshot.totalNetworkBytes,
-            networkActive = snapshot.networkActive,
-            videoCodec = snapshot.videoCodec,
-            audioCodec = snapshot.audioCodec,
-            decoderName = snapshot.decoderName,
-            decoderHardware = snapshot.decoderHardware,
-            width = snapshot.width,
-            height = snapshot.height,
-            frameRate = snapshot.frameRate,
-            bitrate = snapshot.bitrate,
-            droppedFrames = snapshot.droppedFrames,
-            networkSamples = snapshot.networkSamples,
-            transferEvents = snapshot.transferEvents,
-            sessionEvents = snapshot.sessionEvents,
+            responseHeaders = safeHeaders, currentPositionMs = player.currentPosition.coerceAtLeast(0L),
+            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L), durationMs = duration,
+            playbackState = stateLabel(player.playbackState), playWhenReady = player.playWhenReady,
+            isPlaying = player.isPlaying, isLoading = player.isLoading,
+            connectionSpeedBps = snapshot.connectionSpeedBps, networkBytesLast20Seconds = snapshot.networkBytesLast20Seconds,
+            totalNetworkBytes = snapshot.totalNetworkBytes, networkActive = snapshot.networkActive,
+            videoCodec = snapshot.videoCodec, audioCodec = snapshot.audioCodec, decoderName = snapshot.decoderName,
+            decoderHardware = snapshot.decoderHardware, width = snapshot.width, height = snapshot.height,
+            frameRate = snapshot.frameRate, bitrate = snapshot.bitrate, droppedFrames = snapshot.droppedFrames,
+            networkSamples = snapshot.networkSamples, transferEvents = snapshot.transferEvents, sessionEvents = snapshot.sessionEvents,
         )
     }
 
@@ -179,74 +406,10 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
         Player.STATE_BUFFERING -> "BUFFERING"
         Player.STATE_READY -> "READY"
         Player.STATE_ENDED -> "ENDED"
-        else -> "UNKNOWN($state)"
+        else -> "UNKNOWN(" + state + ")"
     }
-
-    private fun computeStatus(): TimeControl = when {
-        !exo.playWhenReady || exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED -> TimeControl.PAUSED
-        exo.isPlaying -> TimeControl.PLAYING
-        else -> TimeControl.WAITING
-    }
-
-    override val hasItem: Boolean get() = exo.currentMediaItem != null
-
-    override val position: Double
-        get() = if (hasItem) exo.currentPosition / 1000.0 else Double.NaN
-
-    override val duration: Double
-        get() = exo.duration.let { if (it == C.TIME_UNSET || it <= 0) Double.NaN else it / 1000.0 }
-
-    override val wantsToPlay: Boolean get() = exo.playWhenReady
-
-    override var speed: Float
-        get() = exo.playbackParameters.speed
-        set(value) = exo.setPlaybackSpeed(value)
-
-    override fun load(item: VideoItem, start: Double) {
-        PlaybackDiagnostics.beginMedia(item.episodeId, item.uri, item.quality, item.codec, item.width, item.height, item.bitrate)
-        val meta = MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.subtitle)
-            .setSubtitle(item.subtitle)
-            .setDisplayTitle(item.title)
-            .apply {
-                if (item.artwork != null) {
-                    setArtworkData(item.artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                } else if (item.artworkUri.isNotEmpty()) {
-                    setArtworkUri(Uri.parse(item.artworkUri))
-                }
-            }
-            .build()
-        val media = MediaItem.Builder()
-            .setUri(item.uri)
-            .setMediaId(item.episodeId)
-            .setMimeType(MimeTypes.VIDEO_MP4)
-            .setMediaMetadata(meta)
-            .build()
-        exo.setMediaItem(media, (start * 1000).toLong().coerceAtLeast(0))
-        exo.prepare()
-    }
-
-    override fun clear() {
-        exo.stop()
-        exo.clearMediaItems()
-    }
-
-    override fun play() {
-        if (exo.playbackState == Player.STATE_IDLE && exo.currentMediaItem != null) exo.prepare()
-        exo.play()
-    }
-
-    override fun pause() = exo.pause()
-
-    override fun seek(seconds: Double) = exo.seekTo((seconds * 1000).toLong().coerceAtLeast(0))
-
-    /** The video's picture, as width over height; 9:16 until it is known. Picture in picture follows it. */
-    var aspect by mutableFloatStateOf(9f / 16f)
-        private set
 }
 
-/** Only actual codec failures are eligible for automatic quality reduction. */
 private fun isDecoderFailure(e: PlaybackException): Boolean = e.errorCode in setOf(
     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
@@ -255,7 +418,6 @@ private fun isDecoderFailure(e: PlaybackException): Boolean = e.errorCode in set
     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
 )
 
-/** Says why the video stopped, in the viewer's words. */
 private fun describe(e: PlaybackException): String = when (e.errorCode) {
     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,

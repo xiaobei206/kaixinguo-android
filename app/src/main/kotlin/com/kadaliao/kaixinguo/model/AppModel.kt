@@ -85,6 +85,7 @@ class AppModel(
         playbackLab.applyPreset(preset, forWifi)
         if (forWifi == playbackLab.isWifi) {
             streams.configure(playbackLab.config)
+            player.video.configureTransitionEngine(playbackLab.config.transitionMode)
             player.refreshPrewarmSettings()
         }
     }
@@ -95,6 +96,7 @@ class AppModel(
         playbackLab.update(safe, forWifi)
         if (forWifi == playbackLab.isWifi) {
             streams.configure(playbackLab.config)
+            player.video.configureTransitionEngine(playbackLab.config.transitionMode)
             player.refreshPrewarmSettings()
         }
     }
@@ -103,6 +105,7 @@ class AppModel(
     fun updateNetworkMode(isWifi: Boolean) {
         if (!playbackLab.setNetworkMode(isWifi)) return
         streams.configure(playbackLab.config)
+        player.video.configureTransitionEngine(playbackLab.config.transitionMode)
         player.refreshPrewarmSettings()
     }
 
@@ -118,6 +121,7 @@ class AppModel(
 
     init {
         streams.configure(playbackLab.config)
+        player.video.configureTransitionEngine(playbackLab.config.transitionMode)
         // Last launch's recommendations show at once; fresh ones join them.
         val cached = loadHomeCache()
         if (cached.isNotEmpty()) {

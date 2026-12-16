@@ -18,6 +18,8 @@ import android.content.Context
 import android.widget.Toast as AndroidToast
 import android.provider.Settings
 import android.view.OrientationEventListener
+import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.PixelCopy
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
@@ -147,6 +149,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -178,6 +181,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -192,6 +196,8 @@ import com.kadaliao.kaixinguo.model.Fav
 import com.kadaliao.kaixinguo.model.Lanes
 import com.kadaliao.kaixinguo.model.Player
 import com.kadaliao.kaixinguo.model.PlayerState
+import com.kadaliao.kaixinguo.model.EpisodeTransitionMode
+import com.kadaliao.kaixinguo.R
 import com.kadaliao.kaixinguo.model.PlaybackFailure
 import com.kadaliao.kaixinguo.model.SdkDiagnostics
 import com.kadaliao.kaixinguo.model.Sleep
@@ -233,7 +239,8 @@ fun PlayerScreen(inPip: Boolean) {
     LaunchedEffect(inPip) { if (inPip) hud.brightness = 1f }
     // A new episode starts with the controls available; playback will hide them after a short idle period.
     LaunchedEffect(player.number) {
-        hud.controlsVisible = true
+        val suppress = player.lastTransitionWasAuto && model.playbackLab.config.suppressControlsOnAutoNext
+        hud.controlsVisible = if (suppress && !hud.controlsPinned && !hud.tvHandoffDialogVisible) false else true
         hud.controlsPinned = hud.tvHandoffDialogVisible
         if (panel) showTabletEpisodes = false
     }
@@ -466,8 +473,9 @@ private class PlayerHud {
     var seekPreviewBitmap by mutableStateOf<Bitmap?>(null)
     var seekPreviewRequestId by mutableLongStateOf(0L)
 
-    /** PlayerView's SurfaceView lets PixelCopy capture the rendered video frame at the target time. */
+    /** PlayerView surfaces let the seek-preview capture the currently rendered frame. */
     var surfaceView: SurfaceView? = null
+    var textureView: TextureView? = null
 
     /** What the last gesture did, or couldn't, said for a moment. */
     var toast by mutableStateOf<Toast?>(null)
@@ -558,23 +566,68 @@ private fun VideoArea(hud: PlayerHud, edge: Boolean, chrome: Boolean, rotation: 
 @Composable
 private fun VideoSurface(hud: PlayerHud, modifier: Modifier) {
     val video = LocalVideo.current
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                setShutterBackgroundColor(android.graphics.Color.BLACK)
-                setBackgroundColor(android.graphics.Color.BLACK)
-                player = video.exo
-                hud.surfaceView = videoSurfaceView as? SurfaceView
-            }
-        },
-        modifier = modifier,
-        onRelease = {
-            if (hud.surfaceView === it.videoSurfaceView) hud.surfaceView = null
-            it.player = null
-        },
-    )
+    val dualMode = video.transitionMode == EpisodeTransitionMode.DUAL_RELAY
+    if (!dualMode) {
+        val activePlayer = video.exo
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    player = activePlayer
+                    hud.surfaceView = videoSurfaceView as? SurfaceView
+                    hud.textureView = null
+                }
+            },
+            update = { view ->
+                if (view.player !== activePlayer) view.player = activePlayer
+                hud.surfaceView = view.videoSurfaceView as? SurfaceView
+                hud.textureView = null
+            },
+            modifier = modifier,
+            onRelease = {
+                if (hud.surfaceView === it.videoSurfaceView) hud.surfaceView = null
+                it.player = null
+            },
+        )
+        return
+    }
+
+    val activeSlot = video.activeSlot
+    val attachStandby = video.shouldAttachStandbySurface
+    Box(modifier) {
+        for (slot in 0..1) {
+            val isActive = slot == activeSlot
+            val slotPlayer = if (isActive || attachStandby) video.playerAt(slot) else null
+            AndroidView(
+                factory = { ctx ->
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_texture_view, null, false) as PlayerView).apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        player = slotPlayer
+                        if (isActive) {
+                            hud.textureView = videoSurfaceView as? TextureView
+                            hud.surfaceView = null
+                        }
+                    }
+                },
+                update = { view ->
+                    if (view.player !== slotPlayer) view.player = slotPlayer
+                    if (isActive) {
+                        hud.textureView = view.videoSurfaceView as? TextureView
+                        hud.surfaceView = null
+                    }
+                },
+                modifier = Modifier.fillMaxSize().zIndex(if (isActive) 1f else 0f)
+                    .graphicsLayer { alpha = if (isActive) 1f else 0f },
+                onRelease = { view ->
+                    if (hud.textureView === view.videoSurfaceView) hud.textureView = null
+                    view.player = null
+                },
+            )
+        }
+    }
 }
 
 /** What a finger down on the video turned out to be, before a long press would. */
@@ -810,30 +863,32 @@ private suspend fun AwaitPointerEventScope.seekHorizontally(
     }
 }
 
-/** Captures a small real frame from PlayerView's SurfaceView after a seek has rendered. */
+/** Captures a small real frame from the active surface after a seek has rendered. */
 private fun requestSeekPreviewFrame(hud: PlayerHud, scope: CoroutineScope) {
     val requestId = ++hud.seekPreviewRequestId
     scope.launch {
         delay(110)
+        if (!hud.seeking || hud.seekPreviewRequestId != requestId) return@launch
+        val texture = hud.textureView
+        if (texture != null && texture.isAvailable && texture.isAttachedToWindow && texture.width > 0 && texture.height > 0) {
+            val aspect = texture.width.toFloat() / texture.height.toFloat()
+            val bitmapWidth = if (aspect >= 1f) 320 else (320 * aspect).roundToInt().coerceAtLeast(1)
+            val bitmapHeight = if (aspect >= 1f) (320 / aspect).roundToInt().coerceAtLeast(1) else 320
+            runCatching { texture.getBitmap(bitmapWidth, bitmapHeight) }.getOrNull()?.let { bitmap ->
+                if (hud.seeking && hud.seekPreviewRequestId == requestId) hud.seekPreviewBitmap = bitmap
+            }
+            return@launch
+        }
         val surface = hud.surfaceView ?: return@launch
-        if (!hud.seeking || !surface.isAttachedToWindow || surface.width <= 0 || surface.height <= 0) return@launch
-
-        // Keep the captured bitmap's aspect ratio: portrait shorts stay portrait, landscape stays landscape.
+        if (!surface.isAttachedToWindow || surface.width <= 0 || surface.height <= 0) return@launch
         val aspect = surface.width.toFloat() / surface.height.toFloat()
         val bitmapWidth = if (aspect >= 1f) 320 else (320 * aspect).roundToInt().coerceAtLeast(1)
         val bitmapHeight = if (aspect >= 1f) (320 / aspect).roundToInt().coerceAtLeast(1) else 320
-        val frame = runCatching {
-            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-        }.getOrNull() ?: return@launch
-
+        val frame = runCatching { Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return@launch
         val callback = PixelCopy.OnPixelCopyFinishedListener { result ->
-            if (result == PixelCopy.SUCCESS && hud.seeking && hud.seekPreviewRequestId == requestId) {
-                hud.seekPreviewBitmap = frame
-            }
+            if (result == PixelCopy.SUCCESS && hud.seeking && hud.seekPreviewRequestId == requestId) hud.seekPreviewBitmap = frame
         }
-        runCatching {
-            PixelCopy.request(surface, frame, callback, Handler(Looper.getMainLooper()))
-        }
+        runCatching { PixelCopy.request(surface, frame, callback, Handler(Looper.getMainLooper())) }
     }
 }
 

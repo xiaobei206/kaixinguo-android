@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -43,6 +45,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.kadaliao.kaixinguo.model.AppModel
 import com.kadaliao.kaixinguo.model.DiskCacheMode
+import com.kadaliao.kaixinguo.model.EpisodeTransitionMode
 import com.kadaliao.kaixinguo.model.PlaybackLabConfig
 import com.kadaliao.kaixinguo.model.PlaybackLabPreset
 import kotlinx.coroutines.delay
@@ -188,6 +191,97 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                                 }
                                 if (selected) Text("已选", color = LabGold, style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                    }
+
+                    Divider(color = Color(0xFF39332A))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("连播切集引擎", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        Text("控制集与集之间的交接方式。默认保持原有经典切集；A/B 可在这里切换和调参，应用后立即生效。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        var engineMenuExpanded by remember { mutableStateOf(false) }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable { engineMenuExpanded = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF292315),
+                            border = BorderStroke(1.dp, LabGold),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(draft.transitionMode.title, color = LabGold, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(draft.transitionMode.summary, color = LabMuted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text("⌄", color = LabGold, style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                        DropdownMenu(expanded = engineMenuExpanded, onDismissRequest = { engineMenuExpanded = false }, modifier = Modifier.background(LabPanel)) {
+                            EpisodeTransitionMode.entries.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(mode.title, color = if (draft.transitionMode == mode) LabGold else LabText)
+                                            Text(mode.summary, color = LabMuted, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    },
+                                    onClick = {
+                                        draft = draft.copy(
+                                            profileId = PlaybackLabPreset.CUSTOM.id,
+                                            transitionModeId = mode.id,
+                                            suppressControlsOnAutoNext = mode != EpisodeTransitionMode.CLASSIC,
+                                        )
+                                        engineMenuExpanded = false
+                                    },
+                                )
+                            }
+                        }
+                        when (draft.transitionMode) {
+                            EpisodeTransitionMode.CLASSIC -> Text("经典模式只在当前集结束后切换，不额外分配第二个播放器。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                            EpisodeTransitionMode.QUEUE -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("提前排队时机", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                                    Text(if (draft.queueLeadSeconds == 0) "资源就绪立即入队" else draft.queueLeadSeconds.toString() + " 秒", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text("距片尾剩余的实际播放时间。0 表示下一集资源准备好后马上加入单播放器队列。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                                Slider(value = draft.queueLeadSeconds.toFloat(), onValueChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, queueLeadSeconds = it.roundToInt()) }, valueRange = 0f..120f, steps = 119, colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("允许跨季队列衔接", style = MaterialTheme.typography.titleMedium, color = LabText)
+                                        Text("本季最后一集也提前准备下一季第 1 集。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                                    }
+                                    Switch(checked = draft.queueCrossSeason, onCheckedChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, queueCrossSeason = it) })
+                                }
+                            }
+                            EpisodeTransitionMode.DUAL_RELAY -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("副核热启提前量", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                                    Text(draft.relayLeadSeconds.toString() + " 秒", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text("距片尾剩余的实际播放时间。副播放器提前解析、缓冲并初始化解码器。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                                Slider(value = draft.relayLeadSeconds.toFloat(), onValueChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, relayLeadSeconds = it.roundToInt()) }, valueRange = 3f..60f, steps = 56, colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)))
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("提前预渲染首帧", style = MaterialTheme.typography.titleMedium, color = LabText)
+                                        Text("静音播放副核首帧后暂停回到片头。额外占用解码器；部分设备可能不支持并发解码。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                                    }
+                                    Switch(checked = draft.relayPrerenderFirstFrame, onCheckedChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, relayPrerenderFirstFrame = it) })
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("交接提前量", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = LabText)
+                                    Text(if (draft.relayHandoffLeadMs == 0) "片尾触发" else draft.relayHandoffLeadMs.toString() + " ms", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                                }
+                                Text("范围 0–300 ms，步进 10 ms。提前交接可减少音频轨唤醒感，但可能轻微压缩上一集尾部；0 则等到 STATE_ENDED 再接力。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                                Slider(value = draft.relayHandoffLeadMs.toFloat(), onValueChange = { val snapped = ((it / 10f).roundToInt() * 10).coerceIn(0, 300); draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, relayHandoffLeadMs = snapped) }, valueRange = 0f..300f, steps = 29, colors = SliderDefaults.colors(thumbColor = LabGold, activeTrackColor = LabGold, inactiveTrackColor = Color(0xFF484848)))
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("自动连播不弹出控制栏", style = MaterialTheme.typography.titleMedium, color = LabText)
+                                Text("开启后自动切入下一集时不强制显示顶部栏和进度条。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                            }
+                            Switch(checked = draft.suppressControlsOnAutoNext, onCheckedChange = { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, suppressControlsOnAutoNext = it) })
                         }
                     }
 
@@ -387,6 +481,9 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text("实时预热状态", style = MaterialTheme.typography.titleMedium, color = LabGold, fontWeight = FontWeight.SemiBold)
+                        Text("切集引擎：" + model.playbackLab.config.transitionMode.title, style = MaterialTheme.typography.bodySmall, color = LabText)
+                        Text("接力状态：" + player.transitionStatus, style = MaterialTheme.typography.bodySmall, color = LabMuted)
+                        Text("上次切集交接耗时：" + (player.video.lastSwitchLatencyMs?.let { it.toString() + " ms" } ?: "尚未测得"), style = MaterialTheme.typography.bodySmall, color = LabGold)
                         Text(player.prewarmStatus, style = MaterialTheme.typography.bodyMedium, color = LabText)
                         val episodes = player.prewarmEpisodes
                         Text(

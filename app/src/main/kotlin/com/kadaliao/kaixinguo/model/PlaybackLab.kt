@@ -88,6 +88,21 @@ enum class PlaybackLabPreset(
     }
 }
 
+enum class EpisodeTransitionMode(
+    val id: String,
+    val title: String,
+    val shortTitle: String,
+    val summary: String,
+) {
+    CLASSIC("classic", "经典切集（默认）", "经典切集", "播完当前集再加载下一集；兼容性最好，资源占用最低。"),
+    QUEUE("queue", "队列预排（方案 A）", "队列预排", "单播放器提前排入下一集，尝试复用解码管线；资源占用接近默认方案。"),
+    DUAL_RELAY("dual_relay", "双核接力（方案 B）", "双核接力", "第二个播放器提前准备下一集；支持静音预渲染首帧，额外占用解码器资源。");
+
+    companion object {
+        fun fromId(id: String): EpisodeTransitionMode = entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
 data class PlaybackLabConfig(
     val profileId: String = PlaybackLabPreset.DEFAULT.id,
     val prewarmEnabled: Boolean = true,
@@ -103,7 +118,19 @@ data class PlaybackLabConfig(
     val mediaPrefetchDepth: Int = 0,
     /** Number of previously played episode streams to retain in RAM; 0 means keep until RAM LRU evicts them. */
     val backCacheEpisodes: Int = 2,
+    /** Episode transition engine; legacy profiles deliberately stay on CLASSIC. */
+    val transitionModeId: String = EpisodeTransitionMode.CLASSIC.id,
+    /** Plan A: seconds of actual playback remaining before the next item is queued; zero queues immediately. */
+    val queueLeadSeconds: Int = 15,
+    val queueCrossSeason: Boolean = true,
+    /** Plan B: seconds of actual playback remaining before the standby player starts preparing. */
+    val relayLeadSeconds: Int = 12,
+    val relayPrerenderFirstFrame: Boolean = true,
+    /** Plan B: transition lead in milliseconds; zero waits for STATE_ENDED. */
+    val relayHandoffLeadMs: Int = 40,
+    val suppressControlsOnAutoNext: Boolean = false,
 ) {
+    val transitionMode: EpisodeTransitionMode get() = EpisodeTransitionMode.fromId(transitionModeId)
     val profile: PlaybackLabPreset get() = PlaybackLabPreset.fromId(profileId)
     val diskMode: DiskCacheMode get() = DiskCacheMode.fromId(diskModeId)
 
@@ -117,10 +144,14 @@ data class PlaybackLabConfig(
         prefetchLimitMiB = prefetchLimitMiB.coerceIn(0, 1024),
         mediaPrefetchDepth = mediaPrefetchDepth.coerceIn(0, 50),
         backCacheEpisodes = backCacheEpisodes.coerceIn(0, 50),
+        transitionModeId = EpisodeTransitionMode.fromId(transitionModeId).id,
+        queueLeadSeconds = queueLeadSeconds.coerceIn(0, 120),
+        relayLeadSeconds = relayLeadSeconds.coerceIn(3, 60),
+        relayHandoffLeadMs = (relayHandoffLeadMs.coerceIn(0, 300) / 10) * 10,
     )
 
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 5)
+        .put("schemaVersion", 6)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("delaySeconds", delaySeconds)
@@ -132,6 +163,13 @@ data class PlaybackLabConfig(
         .put("prefetchLimitMiB", prefetchLimitMiB)
         .put("mediaPrefetchDepth", mediaPrefetchDepth)
         .put("backCacheEpisodes", backCacheEpisodes)
+        .put("transitionModeId", transitionModeId)
+        .put("queueLeadSeconds", queueLeadSeconds)
+        .put("queueCrossSeason", queueCrossSeason)
+        .put("relayLeadSeconds", relayLeadSeconds)
+        .put("relayPrerenderFirstFrame", relayPrerenderFirstFrame)
+        .put("relayHandoffLeadMs", relayHandoffLeadMs)
+        .put("suppressControlsOnAutoNext", suppressControlsOnAutoNext)
 
     companion object {
         fun forPreset(preset: PlaybackLabPreset): PlaybackLabConfig {
@@ -163,6 +201,7 @@ data class PlaybackLabConfig(
             val mediaPrefetchEnabled = if (
                 schemaVersion < 3 && DiskCacheMode.fromId(diskModeId) == DiskCacheMode.ON_DEMAND
             ) false else savedMediaPrefetch
+            val legacyTransitionMode = if (schemaVersion < 6) EpisodeTransitionMode.CLASSIC.id else base.transitionModeId
             return base.copy(
                 profileId = id,
                 prewarmEnabled = json.optBoolean("prewarmEnabled", base.prewarmEnabled),
@@ -175,6 +214,13 @@ data class PlaybackLabConfig(
                 prefetchLimitMiB = json.optInt("prefetchLimitMiB", base.prefetchLimitMiB),
                 mediaPrefetchDepth = json.optInt("mediaPrefetchDepth", 0),
                 backCacheEpisodes = json.optInt("backCacheEpisodes", base.backCacheEpisodes),
+                transitionModeId = json.optString("transitionModeId", legacyTransitionMode),
+                queueLeadSeconds = json.optInt("queueLeadSeconds", base.queueLeadSeconds),
+                queueCrossSeason = json.optBoolean("queueCrossSeason", base.queueCrossSeason),
+                relayLeadSeconds = json.optInt("relayLeadSeconds", base.relayLeadSeconds),
+                relayPrerenderFirstFrame = json.optBoolean("relayPrerenderFirstFrame", base.relayPrerenderFirstFrame),
+                relayHandoffLeadMs = json.optInt("relayHandoffLeadMs", base.relayHandoffLeadMs),
+                suppressControlsOnAutoNext = json.optBoolean("suppressControlsOnAutoNext", base.suppressControlsOnAutoNext),
             ).normalized()
         }
     }
@@ -205,7 +251,7 @@ internal data class PlaybackLabSettings(
     val wifiConfig: PlaybackLabConfig,
 ) {
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 5)
+        .put("schemaVersion", 6)
         .put("mobileConfig", mobileConfig.toJson())
         .put("wifiConfig", wifiConfig.toJson())
 
