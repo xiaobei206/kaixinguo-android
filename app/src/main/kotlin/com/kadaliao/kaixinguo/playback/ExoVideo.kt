@@ -46,6 +46,8 @@ class ExoVideo(
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
     private val slots = arrayOfNulls<ExoPlayer>(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingOldSlotStop: Runnable? = null
     override var activeSlot by mutableIntStateOf(0)
         private set
     val exo: ExoPlayer get() = slots[activeSlot]!!
@@ -148,19 +150,25 @@ class ExoVideo(
                 }
                 val prepared = standbyItemMeta ?: return
                 if (player.currentMediaItem?.mediaId != prepared.episodeId) return
+                // A paused first-frame buffer can report another rendered frame. Handle each
+                // episode only once and keep the rendered surface instead of seeking back to 0.
+                if (standbyFirstFrameEpisodeId == prepared.episodeId) return
                 standbyFirstFrameEpisodeId = prepared.episodeId
                 PlaybackDiagnostics.recordEvent("双核副播放器首帧已渲染：episode=" + prepared.episodeId)
                 if (standbyPrerenderFirstFrame) {
+                    standbyPrerenderFirstFrame = false
                     player.pause()
-                    player.seekTo(0L)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (slot != activeSlot) {
+                    val failedEpisodeId = standbyItemMeta?.episodeId
+                        ?.takeIf { player.currentMediaItem?.mediaId == it }
                     PlaybackDiagnostics.recordEvent("双核副播放器预热失败，已静默回退：" + error.errorCodeName)
                     debugLog { "standby exo failed silently: " + error.errorCodeName }
                     clearStandby()
+                    if (failedEpisodeId != null) listener?.standbyFailed(failedEpisodeId)
                     return
                 }
                 val details = failureDetails(player, error)
@@ -226,6 +234,8 @@ class ExoVideo(
 
     override fun prepareStandby(item: VideoItem, prerenderFirstFrame: Boolean) {
         if (transitionMode != EpisodeTransitionMode.DUAL_RELAY) return
+        pendingOldSlotStop?.let(mainHandler::removeCallbacks)
+        pendingOldSlotStop = null
         val standby = ensureStandbyPlayer()
         shouldAttachStandbySurface = true
         standbyItemMeta = item
@@ -242,6 +252,8 @@ class ExoVideo(
     }
 
     override fun clearStandby() {
+        pendingOldSlotStop?.let(mainHandler::removeCallbacks)
+        pendingOldSlotStop = null
         standbyItemMeta = null
         standbyReadyEpisodeId = null
         standbyFirstFrameEpisodeId = null
@@ -302,11 +314,18 @@ class ExoVideo(
         }
         onActivePlayerChanged?.invoke(newPlayer)
         listener?.statusChanged()
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (activeSlot == newSlot && slots[oldSlot] === oldPlayer) {
-                runCatching { oldPlayer.stop(); oldPlayer.clearMediaItems() }
+        pendingOldSlotStop?.let(mainHandler::removeCallbacks)
+        val stopTask = object : Runnable {
+            override fun run() {
+                if (pendingOldSlotStop === this) pendingOldSlotStop = null
+                // A new standby preparation may have claimed the old slot during this delay.
+                if (activeSlot == newSlot && slots[oldSlot] === oldPlayer && standbyItemMeta == null) {
+                    runCatching { oldPlayer.stop(); oldPlayer.clearMediaItems() }
+                }
             }
-        }, 80L)
+        }
+        pendingOldSlotStop = stopTask
+        mainHandler.postDelayed(stopTask, 80L)
         return true
     }
 
