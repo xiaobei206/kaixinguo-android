@@ -157,10 +157,13 @@ class MainActivity : ComponentActivity() {
                     snapshotFlow { followUpModel.followUps.items.map { it.seriesID to it.addedAt } }
                         .collect { current ->
                             if (current != previous) {
+                                val addedSubscriptions = (current.toSet() - previous.toSet()).isNotEmpty()
                                 previous = current
-                                // If the launch scan is already running, wait for it and then include this new subscription.
-                                while (followUpModel.followUps.scanning) delay(250L)
-                                followUpModel.scanFollowUps(force = true)
+                                if (addedSubscriptions) {
+                                    // If the launch scan is already running, wait for it and then include this new subscription.
+                                    while (followUpModel.followUps.scanning) delay(250L)
+                                    followUpModel.scanFollowUps(force = true)
+                                }
                             }
                         }
                 }
@@ -561,6 +564,7 @@ class MainActivity : ComponentActivity() {
         if (updateJob?.isActive == true) return
         updateState = UpdateUiState.Downloading(info, 0)
         updateJob = lifecycleScope.launch {
+            val thisJob = coroutineContext[Job]
             var sessionId: Int? = null
             try {
                 // Reuse the APK after a prior install failure when its published digest still matches.
@@ -591,11 +595,18 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 Log.e("KaixinguoUpdater", "Download or install submission failed", e)
                 updateState = UpdateUiState.Failed(info, e.message ?: "未知错误", sessionId)
+            } finally {
+                if (updateJob === thisJob) updateJob = null
             }
         }
     }
 
     private fun cancelUpdate() {
+        when (val current = updateState) {
+            is UpdateUiState.AwaitingConfirmation -> AppUpdater.abandonInstallSession(this, current.sessionId)
+            is UpdateUiState.Installing -> current.sessionId?.let { AppUpdater.abandonInstallSession(this, it) }
+            else -> Unit
+        }
         updateJob?.cancel()
         updateJob = null
         updateState = null
