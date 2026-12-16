@@ -1174,7 +1174,7 @@ class Player internal constructor(
         try {
             val nextSp = app.seriesPage(nextSeriesId)
             var waitedMs = 0
-            while (isActive && waitedMs < 8_000 && (nextSp.series == null || nextSp.episode(nextNumber) == null)) {
+            while (waitedMs < 8_000 && (nextSp.series == null || nextSp.episode(nextNumber) == null)) {
                 if (gen != currentGen || seriesID != sp.id || number != currentNumber || app.playbackLab.config.transitionMode != mode) {
                     preparingTransitionKey = null
                     return
