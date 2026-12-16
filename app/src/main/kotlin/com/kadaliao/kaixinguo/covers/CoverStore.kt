@@ -21,6 +21,8 @@ import java.security.MessageDigest
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private const val MAX_COVER_DOWNLOAD_BYTES = 10 * 1024 * 1024
+
 /**
  * Deduplicates concurrent loads owned by a single-threaded caller scope.
  * A cancelled waiter cannot strand the shared Deferred in the in-flight map.
@@ -93,8 +95,15 @@ class CoverStore(private val dir: File) {
     }
 
     /** The cover's JPEG, if the disk has it. */
-    fun jpeg(raw: String): ByteArray? =
-        if (raw.isEmpty()) null else file(key(raw)).takeIf { it.exists() }?.let { runCatching { it.readBytes() }.getOrNull() }
+    fun jpeg(raw: String): ByteArray? {
+        if (raw.isEmpty()) return null
+        val cached = file(key(raw)).takeIf { it.isFile } ?: return null
+        if (cached.length() > MAX_COVER_DOWNLOAD_BYTES) {
+            cached.delete()
+            return null
+        }
+        return runCatching { cached.readBytes() }.getOrNull()
+    }
 
     /** Names a cover by its URL without the query, whose signature changes from one response to the next. */
     private fun key(raw: String): String {
@@ -131,7 +140,25 @@ class CoverStore(private val dir: File) {
         return try {
             conn.connectTimeout = 30_000
             conn.readTimeout = 30_000
-            if (conn.responseCode != 200) null else conn.inputStream.use { it.readBytes() }
+            if (conn.responseCode != 200) return null
+            val declaredLength = conn.getHeaderFieldLong("Content-Length", -1L)
+            if (declaredLength > MAX_COVER_DOWNLOAD_BYTES) return null
+            conn.inputStream.use { input ->
+                val output = java.io.ByteArrayOutputStream(minOf(
+                    declaredLength.takeIf { it > 0L }?.toInt() ?: 8 * 1024,
+                    MAX_COVER_DOWNLOAD_BYTES,
+                ))
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > MAX_COVER_DOWNLOAD_BYTES - total) return null
+                    output.write(buffer, 0, count)
+                    total += count
+                }
+                output.toByteArray()
+            }
         } catch (e: Exception) {
             null
         } finally {
