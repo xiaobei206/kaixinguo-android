@@ -349,6 +349,7 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
     if (!t.isProtected) return emptyList()
 
     val stsc = ArrayList<Long>()
+    var pendingSenc: Triple<ByteArray, Int, Int>? = null
     for (b in stbl.children()) {
         val p0 = b.bodyAt
         val count = b.bodyCount
@@ -395,7 +396,8 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
                 }
             }
             "senc" -> {
-                parseSenc(t, bytes, p0, count)
+                if (pendingSenc != null) throw CencException("cenc: multiple senc boxes")
+                pendingSenc = Triple(bytes, p0, count)
                 b.rename("free")
             }
             "saiz" -> {
@@ -434,10 +436,12 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
             }
         }
     }
-    if (t.senc && t.ivs.size != t.sizes.size) {
-        throw CencException("cenc: senc sample count does not match stsz")
+    if (pendingSenc != null) {
+        val (sencBytes, sencAt, sencCount) = pendingSenc
+        parseSenc(t, sencBytes, sencAt, sencCount)
+    } else {
+        readAux(t, bytes, moovOffset, fetch)
     }
-    if (!t.senc) readAux(t, bytes, moovOffset, fetch)
     return addSamples(t, stsc)
 }
 
@@ -447,7 +451,7 @@ private fun parseSenc(t: Track, b: ByteArray, at: Int, count: Int) {
     val flags = be32(b, at) and 0xffffff
     val n = be32(b, at + 4)
     if (n > MAX_SAMPLE_COUNT) throw CencException("cenc: senc sample count exceeds limit")
-    if (t.sizes.isNotEmpty() && n != t.sizes.size.toLong()) {
+    if (n != t.sizes.size.toLong()) {
         throw CencException("cenc: senc sample count does not match stsz")
     }
     readInfo(t, b, at + 8, count - 8, n, subsamples = flags and 2L != 0L, sizes = null)

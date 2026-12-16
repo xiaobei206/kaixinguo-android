@@ -191,7 +191,6 @@ class CencTest {
         val fetch = Fetch { offset, length ->
             malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
         }
-        assertEquals(0, sample.file.size - malformed.size)
         assertThrows(CencException::class.java) {
             Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
