@@ -90,7 +90,7 @@ class StreamSource(
 
     @Synchronized
     fun canReuse(nextSources: List<String>, nextKey: ByteArray?): Boolean {
-        if (failure != null || sources != nextSources) return false
+        if (sources != nextSources) return false
         return when {
             key == null -> nextKey == null
             nextKey == null -> false
@@ -100,7 +100,6 @@ class StreamSource(
 
     @Volatile var good = 0
     private var file: File? = null
-    private var failure: IOException? = null
 
     fun hasMemoryAt(position: Long): Boolean = mediaCache.hasMemoryAt(cacheKey, position)
     fun readMemory(position: Long, target: ByteArray, offset: Int, length: Int): Int =
@@ -112,7 +111,6 @@ class StreamSource(
     @Synchronized
     fun prepare(): File {
         file?.let { return it }
-        failure?.let { throw it }
         var last = IOException("没有视频地址")
         for ((i, source) in sources.withIndex()) {
             try {
@@ -144,14 +142,13 @@ class StreamSource(
                 last = IOException(e)
             }
         }
-        failure = last
         throw last
     }
 
     /** Prefetch a bounded body prefix into RAM and/or the configured disk cache. */
     fun prefetchBody(maxBytes: Long, priority: Int, storeInRam: Boolean = true): Long {
         val fileInfo = prepare()
-        val diskUsable = mediaCache.canUseDiskCache()
+        val diskUsable = mediaCache.ensureDiskCacheReady()
         if (!storeInRam && !diskUsable) return 0L
         val allowance = if (maxBytes > 0L) maxBytes else fileInfo.size?.takeIf { diskUsable } ?: mediaCache.availableMemoryBytes()
         // When the CDN hides its total length, still permit a bounded prefetch rather than
