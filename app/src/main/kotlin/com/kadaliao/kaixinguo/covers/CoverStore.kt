@@ -117,22 +117,33 @@ class CoverStore(private val dir: File) {
     private fun load(k: String, raw: String): Bitmap? {
         val path = file(k)
         if (path.exists()) {
-            BitmapFactory.decodeFile(path.path)?.let { return it }
+            if (path.length() > MAX_COVER_DOWNLOAD_BYTES) {
+                path.delete()
+            } else {
+                decodeScaled(ImageDecoder.createSource(path))?.let { return it }
+            }
         }
         val bytes = download(raw) ?: return null
-        val img = try {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                val w = info.size.width
-                val h = info.size.height
-                val scale = MAX_PIXELS.toDouble() / max(w, h)
-                if (scale < 1) decoder.setTargetSize((w * scale).roundToInt().coerceAtLeast(1), (h * scale).roundToInt().coerceAtLeast(1))
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-        } catch (e: Exception) {
-            return null
-        }
+        val img = decodeScaled(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) ?: return null
         save(img, path)
         return img
+    }
+
+    private fun decodeScaled(source: ImageDecoder.Source): Bitmap? = try {
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val w = info.size.width.coerceAtLeast(1)
+            val h = info.size.height.coerceAtLeast(1)
+            val scale = MAX_PIXELS.toDouble() / max(w, h)
+            if (scale < 1) {
+                decoder.setTargetSize(
+                    (w * scale).roundToInt().coerceAtLeast(1),
+                    (h * scale).roundToInt().coerceAtLeast(1),
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    } catch (e: Exception) {
+        null
     }
 
     private fun download(raw: String): ByteArray? {
