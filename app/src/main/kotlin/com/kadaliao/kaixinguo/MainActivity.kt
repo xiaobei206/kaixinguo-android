@@ -53,6 +53,9 @@ import com.kadaliao.kaixinguo.update.UpdateInfo
 import com.kadaliao.kaixinguo.update.UpdateInstallReceiver
 import com.kadaliao.kaixinguo.update.UpdateUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -578,10 +581,19 @@ class MainActivity : ComponentActivity() {
                 }
                 updateState = UpdateUiState.Installing(info)
                 // Copying a full APK into PackageInstaller can be slow; keep disk I/O off the UI thread.
-                val committedSessionId = withContext(Dispatchers.IO) {
-                    AppUpdater.install(this@MainActivity, apk)
+                currentCoroutineContext().ensureActive()
+                // Session creation is a blocking system operation. If the user closes the dialog
+                // during it, still capture the returned ID so that we can abandon that session.
+                val committedSessionId = withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        AppUpdater.install(this@MainActivity, apk)
+                    }.also { sessionId = it }
                 }
-                sessionId = committedSessionId
+                if (thisJob.isCancelled) {
+                    AppUpdater.abandonInstallSession(this@MainActivity, committedSessionId)
+                    updateState = null
+                    throw CancellationException("Update cancelled by user")
+                }
                 val current = updateState
                 if (current is UpdateUiState.Installing && current.sessionId == null) {
                     updateState = current.copy(sessionId = committedSessionId)
