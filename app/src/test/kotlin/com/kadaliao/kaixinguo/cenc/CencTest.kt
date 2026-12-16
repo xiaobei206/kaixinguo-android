@@ -146,6 +146,27 @@ class CencTest {
     }
 
     @Test
+    fun rejectsOversizedStszSampleCountBeforeAllocating() {
+        val sample = TestFile(Info.SENC)
+        val malformed = sample.file.copyOf()
+        val marker = "stsz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("stsz box not found")
+        val declaredSamples = 50_000_001
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 12 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
     fun decryptsWholeFile() {
         for (info in Info.entries) {
             val s = TestFile(info)
