@@ -12,6 +12,8 @@
     <application
         android:name=".KaixinguoApplication"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:largeHeap="true"
         android:icon="@drawable/kaixinguo_application_icon"
