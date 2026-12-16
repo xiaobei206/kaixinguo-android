@@ -41,6 +41,7 @@ interface VideoListener {
 
     /** The single-player playlist advanced to an item prepared by the app. */
     fun transitionedToQueued(episodeId: String) {}
+    fun standbyFailed(episodeId: String) {}
 }
 
 /** VideoItem is an episode as the video plays it, with what the lock screen shows. */
@@ -331,6 +332,15 @@ class Player internal constructor(
                 if (episodeID.isNotEmpty()) wide = aspect > 1f
             }
             override fun transitionedToQueued(episodeId: String) = onQueuedTransition(episodeId)
+            override fun standbyFailed(episodeId: String) {
+                if (standbyTransition?.episodeId == episodeId) {
+                    standbyTransition = null
+                    if (app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY) {
+                        transitionStatus = "副核预热失败，届时回退经典切集"
+                    }
+                    transitionAttemptedKey = null
+                }
+            }
         }
     }
 
@@ -1199,13 +1209,29 @@ class Player internal constructor(
                 return
             }
             val result = resolve(nextEp).result.await().getOrThrow()
-            if (!transitionStillValid(sp, currentNumber, currentGen, mode) || expired(result.playback)) {
+            if (expired(result.playback)) {
+                futures.remove(nextEp.id)
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                preparingTransitionKey = null
+                return
+            }
+            if (!transitionStillValid(sp, currentNumber, currentGen, mode)) {
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                    app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+                ) {
+                    if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                }
                 preparingTransitionKey = null
                 return
             }
             val prepared = buildTransitionItem(result, nextSp, nextEp)
             runInterruptible(Dispatchers.IO) { streams.prepare(prepared.item.uri) }
             if (!transitionStillValid(sp, currentNumber, currentGen, mode)) {
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                    app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+                ) {
+                    if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                }
                 preparingTransitionKey = null
                 return
             }
@@ -1289,6 +1315,7 @@ class Player internal constructor(
         transitionJob = null
         transitionWatchKey = null
         gen++
+        decoderFallbackTried = false
         lastTransitionWasAuto = isAuto
         if (seriesID != target.seriesID) wide = false
         seriesID = target.seriesID
