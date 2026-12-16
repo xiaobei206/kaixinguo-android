@@ -167,7 +167,11 @@ class TvDiscovery(context: Context) {
             value.trimEnd('.').lowercase()
     }
 
-    private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val appContext = context.applicationContext
+    private val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val localPhoneDeviceId: String
+        get() = appContext.getSharedPreferences("phone_handoff_receiver", Context.MODE_PRIVATE)
+            .getString("device_id", null).orEmpty().trim()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val devices = ConcurrentHashMap<String, TvDevice>()
     private val discoveryListeners = ConcurrentHashMap<String, NsdManager.DiscoveryListener>()
@@ -296,6 +300,10 @@ class TvDiscovery(context: Context) {
                     if (host != null && shouldPublish) {
                         val phone = isPhoneService(info.serviceType)
                         val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
+                        if (phone && localPhoneDeviceId.isNotEmpty() && deviceId == localPhoneDeviceId) {
+                            finishAndPump(sourceKey, runGen)
+                            return
+                        }
                         val device = TvDevice(
                             deviceId = deviceId,
                             displayName = RelayDeviceNames.discoveredDisplayName(
