@@ -207,6 +207,7 @@ class Feed(
         cancelScheduledRetry()
         if (loading) return
         loading = true
+        started = true
         recordRequest("")
         try {
             val p = fetch("")
