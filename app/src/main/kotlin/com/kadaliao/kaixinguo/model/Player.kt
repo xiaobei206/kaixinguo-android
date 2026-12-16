@@ -1125,7 +1125,14 @@ class Player internal constructor(
                                     "双核缓冲已就绪：第 " + ready.episodeNumber + " 集"
                                 }
                                 val remainingMs = remaining * 1000.0
-                                if (live.relayHandoffLeadMs > 0 && remainingMs <= live.relayHandoffLeadMs.toDouble()) {
+                                // Only hand off early when the next frame is already rendered.
+                                // Without prerendering, an early swap can cut the old episode short
+                                // while the new decoder still has to produce its first visible frame.
+                                val firstFrameReady = live.relayPrerenderFirstFrame &&
+                                    video.isStandbyFirstFrameRendered(ready.episodeId)
+                                if (firstFrameReady && live.relayHandoffLeadMs > 0 &&
+                                    remainingMs <= live.relayHandoffLeadMs.toDouble()
+                                ) {
                                     if (video.swapToStandby(ready.episodeId, if (doubleSpeed == DoubleSpeed.HELD) DOUBLE_RATE else speed)) {
                                         commitPreparedTransition(ready, isAuto = true, fromStandby = true)
                                         return@launch
