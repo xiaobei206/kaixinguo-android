@@ -567,7 +567,7 @@ class MainActivity : ComponentActivity() {
         if (updateJob?.isActive == true) return
         updateState = UpdateUiState.Downloading(info, 0)
         updateJob = lifecycleScope.launch {
-            val thisJob = coroutineContext[Job]
+            val thisJob = checkNotNull(coroutineContext[Job])
             var sessionId: Int? = null
             try {
                 // Reuse the APK after a prior install failure when its published digest still matches.
