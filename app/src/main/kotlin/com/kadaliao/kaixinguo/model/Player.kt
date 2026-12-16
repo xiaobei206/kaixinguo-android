@@ -38,6 +38,9 @@ interface VideoListener {
 
     /** The episode's picture, as width over height, once the video knows it. */
     fun aspectChanged(aspect: Float)
+
+    /** The single-player playlist advanced to an item prepared by the app. */
+    fun transitionedToQueued(episodeId: String) {}
 }
 
 /** VideoItem is an episode as the video plays it, with what the lock screen shows. */
@@ -81,6 +84,18 @@ interface Video {
     fun play()
     fun pause()
     fun seek(seconds: Double)
+
+    /** Optional transition-engine capabilities; defaults keep test fakes/source clients compatible. */
+    val activeSlot: Int get() = 0
+    val lastSwitchLatencyMs: Long? get() = null
+    fun configureTransitionEngine(mode: EpisodeTransitionMode) {}
+    fun queueNext(item: VideoItem) {}
+    fun clearQueuedNext() {}
+    fun prepareStandby(item: VideoItem, prerenderFirstFrame: Boolean) {}
+    fun clearStandby() {}
+    fun isStandbyReady(episodeId: String): Boolean = false
+    fun isStandbyFirstFrameRendered(episodeId: String): Boolean = false
+    fun swapToStandby(episodeId: String, speed: Float): Boolean = false
 }
 
 /** Streams makes an episode's file on the CDN playable, decrypting it with its key, and returns its URI. */
@@ -256,6 +271,29 @@ class Player internal constructor(
     private var episodeID = "" // the episode the video plays
     private val futures = HashMap<String, Future>()
     private var prefetchJob: Job? = null
+    private data class PreparedTransition(
+        val seriesID: String,
+        val episodeNumber: Int,
+        val episodeId: String,
+        val result: PlaybackResult,
+        val item: VideoItem,
+        val qualities: List<Int>,
+        val quality: Int,
+        val codec: String,
+        val width: Int,
+        val height: Int,
+        val bitrate: Long,
+    )
+    private var queuedTransition: PreparedTransition? = null
+    private var standbyTransition: PreparedTransition? = null
+    private var transitionJob: Job? = null
+    private var transitionWatchKey: String? = null
+    private var preparingTransitionKey: String? = null
+    private var transitionAttemptedKey: String? = null
+    var transitionStatus by mutableStateOf("待命")
+        private set
+    var lastTransitionWasAuto by mutableStateOf(false)
+        private set
     private var activeStreamUri: String? = null
     private var activeStreamEpisodeId: String? = null
     /** Previously played streams, oldest first; zero retention means the RAM LRU owns eviction. */
@@ -291,6 +329,7 @@ class Player internal constructor(
             override fun aspectChanged(aspect: Float) {
                 if (episodeID.isNotEmpty()) wide = aspect > 1f
             }
+            override fun transitionedToQueued(episodeId: String) = onQueuedTransition(episodeId)
         }
     }
 
@@ -308,6 +347,28 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        val readyStandby = standbyTransition?.takeIf {
+            app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY &&
+                it.seriesID == seriesID && it.episodeNumber == n && start == 0.0 && !paused &&
+                video.isStandbyReady(it.episodeId)
+        }
+        if (readyStandby != null) {
+            val oldPage = page
+            val oldNumber = number
+            val oldPosition = video.position
+            val oldDuration = video.duration
+            val nextSpeed = if (doubleSpeed == DoubleSpeed.HELD) DOUBLE_RATE else speed
+            if (video.swapToStandby(readyStandby.episodeId, nextSpeed)) {
+                if (oldPage != null) {
+                    record(oldPage, oldNumber, oldPosition.takeIf { it.isFinite() } ?: 0.0,
+                        oldDuration.takeIf { it.isFinite() } ?: 0.0, finished = false)
+                }
+                commitPreparedTransition(readyStandby, isAuto = false, previousAlreadyRecorded = true, fromStandby = true)
+                return
+            }
+        }
+        lastTransitionWasAuto = false
+        clearTransitionState()
         prefetchJob?.cancel()
         prefetchJob = null
         gen++
@@ -499,17 +560,20 @@ class Player internal constructor(
 
     /** Cancels stale work and applies the current playback-lab scheduling settings. */
     fun refreshPrewarmSettings() {
+        clearTransitionState()
         prunePlayedStreamCache()
         prefetchJob?.cancel()
         prefetchJob = null
         prewarmEpisodes = emptyList()
+        val sp = page
         if (!app.playbackLab.config.prewarmEnabled) {
             prewarmStatus = "自动预热已关闭"
+            if (sp != null && state == PlayerState.Playing && !paused && isPresented) startTransitionWatcher(sp)
             return
         }
-        val sp = page
         if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
             prefetch(sp)
+            startTransitionWatcher(sp)
         } else {
             prewarmStatus = "设置已保存，等待播放稳定"
         }
@@ -556,6 +620,9 @@ class Player internal constructor(
 
     fun chooseSleep(s: Sleep) {
         sleep = s
+        if (s == Sleep.EndOfEpisode) {
+            clearTransitionState("定时关闭（播完本集），已取消下集衔接")
+        }
         sleepJob?.cancel()
         sleepJob = null
         sleepAt = null
@@ -588,6 +655,7 @@ class Player internal constructor(
         if (watch != null && watch.episode == n && !watch.finished) from = maxOf(from, watch.position - 3)
         from = from.coerceAtLeast(0.0)
 
+        clearTransitionState()
         prefetchJob?.cancel()
         prefetchJob = null
         val token = ++gen
@@ -618,6 +686,7 @@ class Player internal constructor(
     fun leave() {
         isPresented = false
         if (inPictureInPicture) return
+        clearTransitionState()
         video.pause()
         if (state == PlayerState.Resolving || state == PlayerState.ResettingDevice) {
             gen++
@@ -760,6 +829,7 @@ class Player internal constructor(
                 val transitionedToPlaying = state != PlayerState.Playing
                 if (transitionedToPlaying) state = PlayerState.Playing
                 if (transitionedToPlaying || resumedPendingPrewarm) prefetch(sp)
+                startTransitionWatcher(sp)
             }
             TimeControl.WAITING -> if (state == PlayerState.Playing) {
                 state = PlayerState.Buffering
@@ -967,6 +1037,292 @@ class Player internal constructor(
         }
     }
 
+    private fun clearTransitionState(statusText: String = "待命") {
+        transitionJob?.cancel()
+        transitionJob = null
+        transitionWatchKey = null
+        preparingTransitionKey = null
+        transitionAttemptedKey = null
+        if (queuedTransition != null) {
+            queuedTransition = null
+            video.clearQueuedNext()
+        }
+        if (standbyTransition != null) {
+            standbyTransition = null
+            video.clearStandby()
+        }
+        transitionStatus = statusText
+    }
+
+    private fun transitionStillValid(sp: SeriesPage, currentNumber: Int, currentGen: Int, mode: EpisodeTransitionMode): Boolean =
+        gen == currentGen && seriesID == sp.id && number == currentNumber &&
+            state == PlayerState.Playing && !paused && isPresented && sleep != Sleep.EndOfEpisode &&
+            app.playbackLab.config.transitionMode == mode
+
+    private fun startTransitionWatcher(sp: SeriesPage) {
+        val config = app.playbackLab.config
+        val mode = config.transitionMode
+        if (mode == EpisodeTransitionMode.CLASSIC) {
+            clearTransitionState("经典模式（不提前衔接）")
+            return
+        }
+        if (sleep == Sleep.EndOfEpisode) {
+            clearTransitionState("定时关闭（播完本集），已取消下集衔接")
+            return
+        }
+        val currentNumber = number
+        val currentGen = gen
+        val watchKey = sp.id + "#" + currentNumber + "#" + currentGen + "#" + mode.id
+        if (transitionJob?.isActive == true && transitionWatchKey == watchKey) return
+        transitionJob?.cancel()
+        transitionWatchKey = watchKey
+        transitionStatus = when (mode) {
+            EpisodeTransitionMode.QUEUE -> "队列待命（距片尾 " + config.queueLeadSeconds + " 秒入队）"
+            EpisodeTransitionMode.DUAL_RELAY -> "双核待命（距片尾 " + config.relayLeadSeconds + " 秒热启）"
+            EpisodeTransitionMode.CLASSIC -> "经典模式（不提前衔接）"
+        }
+        transitionJob = app.scope.launch {
+            while (isActive) {
+                if (gen != currentGen || seriesID != sp.id || number != currentNumber) return@launch
+                val live = app.playbackLab.config
+                val liveMode = live.transitionMode
+                if (liveMode == EpisodeTransitionMode.CLASSIC || sleep == Sleep.EndOfEpisode) {
+                    clearTransitionState(if (sleep == Sleep.EndOfEpisode) "定时关闭（播完本集），已取消下集衔接" else "经典模式（不提前衔接）")
+                    return@launch
+                }
+                if (!transitionStillValid(sp, currentNumber, currentGen, liveMode)) {
+                    delay(250)
+                    continue
+                }
+                val duration = video.duration
+                val position = video.position
+                val rate = video.speed.takeIf { it.isFinite() && it >= 0.5f } ?: 1f
+                val remaining = if (duration.isFinite() && duration > 0.0 && position.isFinite() && position >= 0.0) {
+                    ((duration - position).coerceAtLeast(0.0)) / rate.toDouble()
+                } else Double.POSITIVE_INFINITY
+
+                when (liveMode) {
+                    EpisodeTransitionMode.QUEUE -> {
+                        val attemptKey = sp.id + "#" + currentNumber + "#" + liveMode.id
+                        val due = live.queueLeadSeconds == 0 || remaining <= live.queueLeadSeconds.toDouble()
+                        if (queuedTransition == null && transitionAttemptedKey != attemptKey && due) {
+                            prepareNextForTransition(sp, currentNumber, currentGen, liveMode, live)
+                        }
+                        delay(250)
+                    }
+                    EpisodeTransitionMode.DUAL_RELAY -> {
+                        val attemptKey = sp.id + "#" + currentNumber + "#" + liveMode.id
+                        if (standbyTransition == null && transitionAttemptedKey != attemptKey &&
+                            remaining <= live.relayLeadSeconds.toDouble()
+                        ) {
+                            prepareNextForTransition(sp, currentNumber, currentGen, liveMode, live)
+                        } else {
+                            val ready = standbyTransition
+                            if (ready != null && video.isStandbyReady(ready.episodeId)) {
+                                transitionStatus = if (video.isStandbyFirstFrameRendered(ready.episodeId)) {
+                                    "双核首帧已就绪：第 " + ready.episodeNumber + " 集"
+                                } else {
+                                    "双核缓冲已就绪：第 " + ready.episodeNumber + " 集"
+                                }
+                                val remainingMs = remaining * 1000.0
+                                if (live.relayHandoffLeadMs > 0 && remainingMs <= live.relayHandoffLeadMs.toDouble()) {
+                                    if (video.swapToStandby(ready.episodeId, if (doubleSpeed == DoubleSpeed.HELD) DOUBLE_RATE else speed)) {
+                                        commitPreparedTransition(ready, isAuto = true, fromStandby = true)
+                                        return@launch
+                                    }
+                                }
+                            } else if (ready != null) {
+                                transitionStatus = "双核预解码中：第 " + ready.episodeNumber + " 集"
+                            }
+                            delay(if (remaining <= 1.5) 35 else 200)
+                        }
+                    }
+                    EpisodeTransitionMode.CLASSIC -> return@launch
+                }
+            }
+        }
+    }
+
+    private suspend fun prepareNextForTransition(
+        sp: SeriesPage,
+        currentNumber: Int,
+        currentGen: Int,
+        mode: EpisodeTransitionMode,
+        config: PlaybackLabConfig,
+    ) {
+        val attemptKey = sp.id + "#" + currentNumber + "#" + mode.id
+        if (transitionAttemptedKey == attemptKey) return
+        transitionAttemptedKey = attemptKey
+        val nextPair = app.following(sp, currentNumber) ?: run {
+            transitionStatus = "已是最后一集"
+            return
+        }
+        val nextSeriesId = nextPair.first
+        val nextNumber = nextPair.second
+        if (mode == EpisodeTransitionMode.QUEUE && !config.queueCrossSeason && nextSeriesId != sp.id) {
+            transitionStatus = "已关闭跨季队列衔接"
+            return
+        }
+        val targetKey = nextSeriesId + "#" + nextNumber + "#" + mode.id
+        if (preparingTransitionKey == targetKey) return
+        preparingTransitionKey = targetKey
+        transitionStatus = if (mode == EpisodeTransitionMode.QUEUE) {
+            "正在准备并排队第 " + nextNumber + " 集…"
+        } else {
+            "正在启动副核预热第 " + nextNumber + " 集…"
+        }
+        try {
+            val nextSp = app.seriesPage(nextSeriesId)
+            var waitedMs = 0
+            while (isActive && waitedMs < 8_000 && (nextSp.series == null || nextSp.episode(nextNumber) == null)) {
+                if (gen != currentGen || seriesID != sp.id || number != currentNumber || app.playbackLab.config.transitionMode != mode) {
+                    preparingTransitionKey = null
+                    return
+                }
+                delay(100)
+                waitedMs += 100
+            }
+            val nextEp = nextSp.episode(nextNumber)
+            if (nextSp.series == null || nextEp == null || !nextEp.playable || nextSp.isBook) {
+                transitionStatus = "下集信息未及时就绪，将回退经典切集"
+                preparingTransitionKey = null
+                return
+            }
+            val result = resolve(nextEp).result.await().getOrThrow()
+            if (!transitionStillValid(sp, currentNumber, currentGen, mode) || expired(result.playback)) {
+                preparingTransitionKey = null
+                return
+            }
+            val prepared = buildTransitionItem(result, nextSp, nextEp)
+            runInterruptible(Dispatchers.IO) { streams.prepare(prepared.item.uri) }
+            if (!transitionStillValid(sp, currentNumber, currentGen, mode)) {
+                preparingTransitionKey = null
+                return
+            }
+            when (mode) {
+                EpisodeTransitionMode.QUEUE -> {
+                    queuedTransition = prepared
+                    video.queueNext(prepared.item)
+                    transitionStatus = "队列已就绪：第 " + prepared.episodeNumber + " 集"
+                }
+                EpisodeTransitionMode.DUAL_RELAY -> {
+                    standbyTransition = prepared
+                    video.prepareStandby(prepared.item, config.relayPrerenderFirstFrame)
+                    transitionStatus = if (video.isStandbyFirstFrameRendered(prepared.episodeId)) {
+                        "双核首帧已就绪：第 " + prepared.episodeNumber + " 集"
+                    } else "双核预解码中：第 " + prepared.episodeNumber + " 集"
+                }
+                EpisodeTransitionMode.CLASSIC -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debugLog { "transition prepare failed: " + e.javaClass.simpleName }
+            transitionStatus = "下集准备失败，届时回退经典切集"
+        } finally {
+            preparingTransitionKey = null
+        }
+    }
+
+    private fun buildTransitionItem(r: PlaybackResult, sp: SeriesPage, ep: Episode): PreparedTransition {
+        val playback = r.playback
+        val stream = pickStream(playback.streams, preferredQuality) ?: throw AppError("下一集没有可播放的视频")
+        if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) throw AppError("暂不支持这种视频格式")
+        var key: ByteArray? = null
+        if (playback.protected || stream.protected) {
+            val material = r.contentKey ?: throw (r.contentKeyError ?: AppError("无法解密下一集"))
+            key = hexBytes(material.key)
+            if (key.size != 16) throw AppError("下一集解密密钥无效")
+        }
+        val sources = mutableListOf(stream.url.trim())
+        if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
+        val cacheId = sp.id + "|" + ep.id + "|" + lines(stream) + "|" + stream.codec + "|" +
+            stream.width + "x" + stream.height + "|" + stream.bitrate
+        val warmed = prefetchedStreams[ep.id]?.takeIf {
+            it.result === r && it.quality == preferredQuality && streams.isRegistered(it.uri)
+        }
+        val uri = warmed?.uri ?: streams.register(sources, key, cacheId)
+        val series = sp.series
+        val cover = series?.coverUrl.orEmpty()
+        val item = VideoItem(
+            uri, ep.id, series?.title.orEmpty(), "第 " + ep.number + " 集",
+            app.artwork(cover), cover,
+            quality = lines(stream), codec = stream.codec, width = stream.width,
+            height = stream.height, bitrate = stream.bitrate.toLong(),
+        )
+        return PreparedTransition(
+            sp.id, ep.number, ep.id, r, item,
+            playable(playback.streams).map(::lines).toSortedSet().sortedDescending(),
+            lines(stream), stream.codec, stream.width, stream.height, stream.bitrate.toLong(),
+        )
+    }
+
+    private fun onQueuedTransition(episodeId: String) {
+        val target = queuedTransition?.takeIf { it.episodeId == episodeId } ?: return
+        commitPreparedTransition(target, isAuto = true)
+    }
+
+    private fun commitPreparedTransition(
+        target: PreparedTransition,
+        isAuto: Boolean,
+        previousAlreadyRecorded: Boolean = false,
+        fromStandby: Boolean = false,
+    ) {
+        val oldPage = page
+        val oldNumber = number
+        if (!previousAlreadyRecorded && oldPage != null) {
+            if (isAuto) {
+                record(oldPage, oldNumber, 0.0, 0.0, finished = true)
+            } else {
+                progress()
+            }
+        }
+        prefetchJob?.cancel()
+        prefetchJob = null
+        transitionJob?.cancel()
+        transitionJob = null
+        transitionWatchKey = null
+        gen++
+        lastTransitionWasAuto = isAuto
+        if (seriesID != target.seriesID) wide = false
+        seriesID = target.seriesID
+        number = target.episodeNumber
+        episodeID = target.episodeId
+        start = 0.0
+        startPaused = false
+        away = false
+        playOnReturn = false
+        pending = false
+        prefetchedStreams.remove(target.episodeId)
+        rememberActiveStream(target.episodeId, target.item.uri)
+        qualities = target.qualities
+        quality = target.quality
+        selectedCodec = target.codec
+        sourceWidth = target.width
+        sourceHeight = target.height
+        sourceBitrate = target.bitrate
+        if (target.width > 0 && target.height > 0) wide = target.width > target.height
+
+        queuedTransition = null
+        standbyTransition = null
+        preparingTransitionKey = null
+        transitionAttemptedKey = null
+        video.clearQueuedNext()
+        if (!fromStandby) video.clearStandby()
+        val nextSp = app.seriesPage(target.seriesID)
+        nextSp.reveal(target.episodeNumber)
+        record(nextSp, target.episodeNumber, 0.0, 0.0, finished = false)
+        loadDanmaku(nextSp.id, target.episodeId)
+        state = if (video.status == TimeControl.PLAYING) PlayerState.Playing else PlayerState.Buffering
+        transitionStatus = "已切入第 " + target.episodeNumber + " 集"
+        if (futures.size > 64) {
+            val keep = setOf(target.episodeId)
+            futures.keys.filterNot { it in keep }.take(futures.size - 32).forEach { futures.remove(it) }
+        }
+        prefetch(nextSp)
+        startTransitionWatcher(nextSp)
+    }
+
     private fun prewarmStillValid(sp: SeriesPage, currentNumber: Int, currentGen: Int): Boolean =
         gen == currentGen && seriesID == sp.id && number == currentNumber &&
             state == PlayerState.Playing && !paused && isPresented &&
@@ -984,12 +1340,24 @@ class Player internal constructor(
     /** On to the next episode, or the next season's first, unless the sleep timer stops here. */
     internal fun ended() {
         val sp = page ?: return
-        episodeID = "" // the pause that follows the end is no progress
-        record(sp, number, 0.0, 0.0, finished = true)
         if (sleep == Sleep.EndOfEpisode) {
+            episodeID = ""
+            record(sp, number, 0.0, 0.0, finished = true)
+            clearTransitionState()
             chooseSleep(Sleep.Off)
             return
         }
+        val ready = standbyTransition?.takeIf {
+            app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY &&
+                video.isStandbyReady(it.episodeId)
+        }
+        if (ready != null && video.swapToStandby(ready.episodeId, if (doubleSpeed == DoubleSpeed.HELD) DOUBLE_RATE else speed)) {
+            commitPreparedTransition(ready, isAuto = true, fromStandby = true)
+            return
+        }
+        episodeID = "" // the pause that follows the end is no progress
+        record(sp, number, 0.0, 0.0, finished = true)
+        clearTransitionState()
         app.following(sp, number)?.let { play(it.first, it.second) }
     }
 
