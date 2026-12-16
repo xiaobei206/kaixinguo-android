@@ -46,11 +46,10 @@ fun UpdateDialog(
         is UpdateUiState.AwaitingConfirmation -> state.info
         is UpdateUiState.Failed -> state.info
     }
-    val busy = state is UpdateUiState.Downloading ||
-        state is UpdateUiState.Installing ||
-        state is UpdateUiState.AwaitingConfirmation
+    val blockBackdropDismiss = state is UpdateUiState.Downloading ||
+        state is UpdateUiState.Installing
     AlertDialog(
-        onDismissRequest = { if (!busy) onCancel() },
+        onDismissRequest = { if (!blockBackdropDismiss) onCancel() },
         title = { Text("开心果有新版本") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -81,8 +80,16 @@ fun UpdateDialog(
                         Text("下载与校验完成，正在提交系统安装，等待 Android 返回安装结果。")
                     }
                     is UpdateUiState.AwaitingConfirmation -> {
-                        Text("安装包已准备好，系统要求确认安装。点击下方「继续安装」打开系统安装器。")
+                        Text("安装包已准备好，系统要求确认安装。点击「继续安装」重新打开系统安装器。")
                         state.launchError?.let { Text("上次打开失败：$it") }
+                        OutlinedButton(
+                            onClick = { onOpenSystemInstaller(info) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("改用系统安装器打开已校验 APK") }
+                        OutlinedButton(
+                            onClick = { onOpenBrowserDownload(info) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("浏览器下载 APK") }
                     }
                     is UpdateUiState.Failed -> {
                         Text("更新失败：${state.message}")
@@ -112,7 +119,12 @@ fun UpdateDialog(
             }
         },
         dismissButton = {
-            if (!busy) OutlinedButton(onClick = onCancel) { Text("取消") }
+            val label = when (state) {
+                is UpdateUiState.Downloading -> "取消下载"
+                is UpdateUiState.Installing -> "关闭"
+                else -> "取消"
+            }
+            OutlinedButton(onClick = onCancel) { Text(label) }
         },
     )
 }
