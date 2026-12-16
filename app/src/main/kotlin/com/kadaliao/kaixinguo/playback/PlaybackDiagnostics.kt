@@ -98,6 +98,7 @@ object PlaybackDiagnostics : TransferListener {
             audioCodec = ""
             decoderName = ""
             decoderHardware = null
+            frameRate = 0f
             droppedFrames = 0L
         }
         videoCodec = codec

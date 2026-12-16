@@ -53,6 +53,9 @@ import com.kadaliao.kaixinguo.update.UpdateInfo
 import com.kadaliao.kaixinguo.update.UpdateInstallReceiver
 import com.kadaliao.kaixinguo.update.UpdateUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -157,10 +160,13 @@ class MainActivity : ComponentActivity() {
                     snapshotFlow { followUpModel.followUps.items.map { it.seriesID to it.addedAt } }
                         .collect { current ->
                             if (current != previous) {
+                                val addedSubscriptions = (current.toSet() - previous.toSet()).isNotEmpty()
                                 previous = current
-                                // If the launch scan is already running, wait for it and then include this new subscription.
-                                while (followUpModel.followUps.scanning) delay(250L)
-                                followUpModel.scanFollowUps(force = true)
+                                if (addedSubscriptions) {
+                                    // If the launch scan is already running, wait for it and then include this new subscription.
+                                    while (followUpModel.followUps.scanning) delay(250L)
+                                    followUpModel.scanFollowUps(force = true)
+                                }
                             }
                         }
                 }
@@ -561,6 +567,7 @@ class MainActivity : ComponentActivity() {
         if (updateJob?.isActive == true) return
         updateState = UpdateUiState.Downloading(info, 0)
         updateJob = lifecycleScope.launch {
+            val thisJob = checkNotNull(coroutineContext[Job])
             var sessionId: Int? = null
             try {
                 // Reuse the APK after a prior install failure when its published digest still matches.
@@ -574,10 +581,19 @@ class MainActivity : ComponentActivity() {
                 }
                 updateState = UpdateUiState.Installing(info)
                 // Copying a full APK into PackageInstaller can be slow; keep disk I/O off the UI thread.
-                val committedSessionId = withContext(Dispatchers.IO) {
-                    AppUpdater.install(this@MainActivity, apk)
+                currentCoroutineContext().ensureActive()
+                // Session creation is a blocking system operation. If the user closes the dialog
+                // during it, still capture the returned ID so that we can abandon that session.
+                val committedSessionId = withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        AppUpdater.install(this@MainActivity, apk)
+                    }.also { sessionId = it }
                 }
-                sessionId = committedSessionId
+                if (thisJob.isCancelled) {
+                    AppUpdater.abandonInstallSession(this@MainActivity, committedSessionId)
+                    updateState = null
+                    throw CancellationException("Update cancelled by user")
+                }
                 val current = updateState
                 if (current is UpdateUiState.Installing && current.sessionId == null) {
                     updateState = current.copy(sessionId = committedSessionId)
@@ -591,11 +607,24 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 Log.e("KaixinguoUpdater", "Download or install submission failed", e)
                 updateState = UpdateUiState.Failed(info, e.message ?: "未知错误", sessionId)
+            } finally {
+                // withContext(NonCancellable) may finish session creation after the parent job
+                // is cancelled; abandon the returned session here even if cancellation prevents
+                // the normal post-install branch from running.
+                if (thisJob.isCancelled) {
+                    sessionId?.let { AppUpdater.abandonInstallSession(this@MainActivity, it) }
+                }
+                if (updateJob === thisJob) updateJob = null
             }
         }
     }
 
     private fun cancelUpdate() {
+        when (val current = updateState) {
+            is UpdateUiState.AwaitingConfirmation -> AppUpdater.abandonInstallSession(this, current.sessionId)
+            is UpdateUiState.Installing -> current.sessionId?.let { AppUpdater.abandonInstallSession(this, it) }
+            else -> Unit
+        }
         updateJob?.cancel()
         updateJob = null
         updateState = null

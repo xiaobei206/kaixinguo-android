@@ -364,6 +364,7 @@ class AppModel(
     fun seriesEntry(id: String): SeriesPage = series.getOrPut(id) { SeriesPage(id) }
 
     fun loadSeries(sp: SeriesPage) {
+        if (sp.loading) return
         sp.loading = true
         sp.error = null
         val id = sp.id

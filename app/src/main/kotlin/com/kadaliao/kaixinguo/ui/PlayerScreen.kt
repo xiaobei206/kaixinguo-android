@@ -597,35 +597,42 @@ private fun VideoSurface(hud: PlayerHud, modifier: Modifier) {
 
     val activeSlot = video.activeSlot
     val attachStandby = video.shouldAttachStandbySurface
-    Box(modifier) {
+    Box(modifier.background(Color.Black)) {
         for (slot in 0..1) {
             val isActive = slot == activeSlot
             val slotPlayer = if (isActive || attachStandby) video.playerAt(slot) else null
-            AndroidView(
-                factory = { ctx ->
-                    (LayoutInflater.from(ctx).inflate(R.layout.player_texture_view, null, false) as PlayerView).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        player = slotPlayer
+            // Keep both TextureViews fully visible to HWUI so each SurfaceTexture can be
+            // created. The active opaque layer is above and covers the inactive prerender.
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .zIndex(if (isActive) 1f else 0f)
+                    .background(if (isActive) Color.Black else Color.Transparent),
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        (LayoutInflater.from(ctx).inflate(R.layout.player_texture_view, null, false) as PlayerView).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            player = slotPlayer
+                            if (isActive) {
+                                hud.textureView = videoSurfaceView as? TextureView
+                                hud.surfaceView = null
+                            }
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== slotPlayer) view.player = slotPlayer
                         if (isActive) {
-                            hud.textureView = videoSurfaceView as? TextureView
+                            hud.textureView = view.videoSurfaceView as? TextureView
                             hud.surfaceView = null
                         }
-                    }
-                },
-                update = { view ->
-                    if (view.player !== slotPlayer) view.player = slotPlayer
-                    if (isActive) {
-                        hud.textureView = view.videoSurfaceView as? TextureView
-                        hud.surfaceView = null
-                    }
-                },
-                modifier = Modifier.fillMaxSize().zIndex(if (isActive) 1f else 0f)
-                    .graphicsLayer { alpha = if (isActive) 1f else 0f },
-                onRelease = { view ->
-                    if (hud.textureView === view.videoSurfaceView) hud.textureView = null
-                    view.player = null
-                },
-            )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { view ->
+                        if (hud.textureView === view.videoSurfaceView) hud.textureView = null
+                        view.player = null
+                    },
+                )
+            }
         }
     }
 }
@@ -748,17 +755,22 @@ private suspend fun AwaitPointerEventScope.swipe(down: PointerInputChange, playe
     tracker.addPosition(down.uptimeMillis, down.position)
     var dy = 0f
     var lifted = false
-    while (true) {
-        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-        tracker.addPosition(c.uptimeMillis, c.position)
-        if (!c.pressed) {
-            lifted = true
-            break
+    try {
+        while (true) {
+            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            tracker.addPosition(c.uptimeMillis, c.position)
+            if (!c.pressed) {
+                lifted = true
+                break
+            }
+            c.consume()
+            dy = c.position.y - down.position.y
+            val can = if (dy < 0) player.hasNext else player.hasPrevious
+            hud.offset = if (can) dy else dy / 4 // nowhere to go: it gives a little
         }
-        c.consume()
-        dy = c.position.y - down.position.y
-        val can = if (dy < 0) player.hasNext else player.hasPrevious
-        hud.offset = if (can) dy else dy / 4 // nowhere to go: it gives a little
+    } finally {
+        // Orientation changes / pointerInput cancellation must not leave the next page displaced.
+        if (!lifted) hud.offset = 0f
     }
     val d = if (dy < 0) 1 else -1
     val can = if (d > 0) player.hasNext else player.hasPrevious
@@ -1656,6 +1668,7 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
                     clearDraggedJob = null
                     down.consume()
                     hud.controlsPinned = true
+                    var committed = false
                     try {
                         dragged = (down.position.x / size.width).coerceIn(0f, 1f)
                         while (true) {
@@ -1666,6 +1679,7 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
                         }
                         val f = dragged ?: return@awaitEachGesture
                         video.seek(f * total)
+                        committed = true
                         // Keeps the bar there until the video has moved.
                         clearDraggedJob?.cancel()
                         clearDraggedJob = scope.launch {
@@ -1675,6 +1689,7 @@ private fun ProgressBar(hud: PlayerHud, modifier: Modifier) {
                         }
                     } finally {
                         hud.controlsPinned = false
+                        if (!committed) dragged = null
                     }
                 }
             },

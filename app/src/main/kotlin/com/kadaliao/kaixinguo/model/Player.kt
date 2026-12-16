@@ -41,6 +41,7 @@ interface VideoListener {
 
     /** The single-player playlist advanced to an item prepared by the app. */
     fun transitionedToQueued(episodeId: String) {}
+    fun standbyFailed(episodeId: String) {}
 }
 
 /** VideoItem is an episode as the video plays it, with what the lock screen shows. */
@@ -331,6 +332,14 @@ class Player internal constructor(
                 if (episodeID.isNotEmpty()) wide = aspect > 1f
             }
             override fun transitionedToQueued(episodeId: String) = onQueuedTransition(episodeId)
+            override fun standbyFailed(episodeId: String) {
+                if (standbyTransition?.episodeId == episodeId) {
+                    standbyTransition = null
+                    if (app.playbackLab.config.transitionMode == EpisodeTransitionMode.DUAL_RELAY) {
+                        transitionStatus = "副核预热失败，届时回退经典切集"
+                    }
+                }
+            }
         }
     }
 
@@ -1176,6 +1185,7 @@ class Player internal constructor(
         val targetKey = nextSeriesId + "#" + nextNumber + "#" + mode.id
         if (preparingTransitionKey == targetKey) return
         preparingTransitionKey = targetKey
+        var resolvingEpisodeId: String? = null
         transitionStatus = if (mode == EpisodeTransitionMode.QUEUE) {
             "正在准备并排队第 " + nextNumber + " 集…"
         } else {
@@ -1196,16 +1206,34 @@ class Player internal constructor(
             if (nextSp.series == null || nextEp == null || !nextEp.playable || nextSp.isBook) {
                 transitionStatus = "下集信息未及时就绪，将回退经典切集"
                 preparingTransitionKey = null
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
                 return
             }
+            resolvingEpisodeId = nextEp.id
             val result = resolve(nextEp).result.await().getOrThrow()
-            if (!transitionStillValid(sp, currentNumber, currentGen, mode) || expired(result.playback)) {
+            if (expired(result.playback)) {
+                futures.remove(nextEp.id)
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                preparingTransitionKey = null
+                return
+            }
+            if (!transitionStillValid(sp, currentNumber, currentGen, mode)) {
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                    app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+                ) {
+                    if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                }
                 preparingTransitionKey = null
                 return
             }
             val prepared = buildTransitionItem(result, nextSp, nextEp)
             runInterruptible(Dispatchers.IO) { streams.prepare(prepared.item.uri) }
             if (!transitionStillValid(sp, currentNumber, currentGen, mode)) {
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                    app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+                ) {
+                    if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+                }
                 preparingTransitionKey = null
                 return
             }
@@ -1227,8 +1255,17 @@ class Player internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            resolvingEpisodeId?.let { futures.remove(it) }
             debugLog { "transition prepare failed: " + e.javaClass.simpleName }
             transitionStatus = "下集准备失败，届时回退经典切集"
+            // Do not hammer a failing source. Allow a paced retry for the same episode,
+            // but only if the current episode and selected engine are still unchanged.
+            if (gen == currentGen && seriesID == sp.id && number == currentNumber &&
+                app.playbackLab.config.transitionMode == mode && sleep != Sleep.EndOfEpisode
+            ) {
+                delay(1_500)
+                if (transitionAttemptedKey == attemptKey) transitionAttemptedKey = null
+            }
         } finally {
             preparingTransitionKey = null
         }
@@ -1289,6 +1326,7 @@ class Player internal constructor(
         transitionJob = null
         transitionWatchKey = null
         gen++
+        decoderFallbackTried = false
         lastTransitionWasAuto = isAuto
         if (seriesID != target.seriesID) wide = false
         seriesID = target.seriesID

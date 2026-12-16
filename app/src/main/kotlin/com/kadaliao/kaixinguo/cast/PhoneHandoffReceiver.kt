@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -94,6 +95,7 @@ class PhoneHandoffReceiver(context: Context) {
     private val transferLock = Any()
 
     private val started = AtomicBoolean(false)
+    private val lifecycleLock = Any()
     @Volatile private var server: ServerSocket? = null
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var onPlay: ((PhoneHandoffRequest) -> Unit)? = null
@@ -107,11 +109,23 @@ class PhoneHandoffReceiver(context: Context) {
         this.onPlay = onPlay
         this.onFailure = onFailure
         acceptExecutor.execute {
+            var bound: ServerSocket? = null
             try {
-                val socket = ServerSocket()
-                socket.reuseAddress = true
-                socket.bind(InetSocketAddress(0))
-                server = socket
+                val socket = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(0))
+                }
+                val mayRun = synchronized(lifecycleLock) {
+                    if (!started.get()) false else {
+                        server = socket
+                        true
+                    }
+                }
+                if (!mayRun) {
+                    runCatching { socket.close() }
+                    return@execute
+                }
+                bound = socket
                 registerService(socket.localPort)
                 while (started.get() && !socket.isClosed) {
                     val client = socket.accept()
@@ -126,16 +140,25 @@ class PhoneHandoffReceiver(context: Context) {
                     Log.e(TAG, "handoff receiver stopped", e)
                     postFailure(e.message ?: "无法启动接力接收")
                 }
+            } finally {
+                bound?.let { socket ->
+                    synchronized(lifecycleLock) { if (server === socket) server = null }
+                    runCatching { socket.close() }
+                }
             }
         }
     }
 
     fun stop() {
-        started.set(false)
-        registration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
-        registration = null
-        runCatching { server?.close() }
-        server = null
+        val (oldRegistration, oldServer) = synchronized(lifecycleLock) {
+            started.set(false)
+            val current = registration to server
+            registration = null
+            server = null
+            current
+        }
+        oldRegistration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
+        runCatching { oldServer?.close() }
         onPlay = null
         onFailure = null
         acceptExecutor.shutdownNow()
@@ -187,11 +210,17 @@ class PhoneHandoffReceiver(context: Context) {
                 Log.w(TAG, "handoff unregister failed: $errorCode")
             }
         }
-        registration = listener
+        val shouldRegister = synchronized(lifecycleLock) {
+            if (!started.get()) false else {
+                registration = listener
+                true
+            }
+        }
+        if (!shouldRegister) return
         try {
             nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
-            registration = null
+            synchronized(lifecycleLock) { if (registration === listener) registration = null }
             Log.e(TAG, "unable to advertise handoff receiver", e)
             postFailure(e.message ?: "无法发布接力设备")
         }
@@ -251,15 +280,17 @@ class PhoneHandoffReceiver(context: Context) {
     }
 
     private fun readRequestLine(socket: Socket): String? {
-        val output = ByteArrayOutputStream()
-        val input = socket.getInputStream()
-        while (output.size() <= PHONE_HANDOFF_MAX_REQUEST_BYTES) {
+        val output = ByteArrayOutputStream(512)
+        val input = BufferedInputStream(socket.getInputStream(), 2048)
+        while (true) {
             val byte = input.read()
             if (byte < 0) return null
             if (byte == '\n'.code) return output.toByteArray().toString(Charsets.UTF_8).trimEnd('\r')
+            if (output.size() >= PHONE_HANDOFF_MAX_REQUEST_BYTES) {
+                throw IllegalArgumentException("handoff request too large")
+            }
             output.write(byte)
         }
-        throw IllegalArgumentException("handoff request too large")
     }
 
     private fun writeReply(socket: Socket, transferId: String, accepted: Boolean, message: String) {

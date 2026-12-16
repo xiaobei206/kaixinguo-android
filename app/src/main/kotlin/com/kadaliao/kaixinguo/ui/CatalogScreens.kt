@@ -439,9 +439,16 @@ fun MineScreen() {
                         if (!resetInProgress) {
                             scope.launch {
                                 resetInProgress = true
-                                val result = runCatching { model.catalog.resetDevice() }
+                                val result = try {
+                                    Result.success(model.catalog.resetDevice())
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
+                                } finally {
+                                    resetInProgress = false
+                                }
                                 com.kadaliao.kaixinguo.model.SdkDiagnostics.recordManualReset(result.isSuccess)
-                                resetInProgress = false
                                 resetConfirmOpen = false
                                 android.widget.Toast.makeText(
                                     context,

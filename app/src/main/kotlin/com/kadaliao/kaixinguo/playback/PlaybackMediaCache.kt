@@ -241,6 +241,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         }
     }
 
+    /** Lazily initialize SimpleCache when a caller explicitly requests disk prefetch; call on IO. */
+    fun ensureDiskCacheReady(): Boolean {
+        if (!diskWritesActive() || diskError.isNotBlank()) return false
+        if (diskCacheDelegate.isInitialized()) return true
+        return runCatching { diskCacheDelegate.value }
+            .onFailure { diskError = it.message ?: it.javaClass.simpleName }
+            .isSuccess
+    }
+
     /** True only when a usable cache instance exists; prevents reading extra data just to fail RAM admission. */
     fun canUseDiskCache(): Boolean =
         diskWritesActive() && diskCacheDelegate.isInitialized() && diskError.isBlank()
