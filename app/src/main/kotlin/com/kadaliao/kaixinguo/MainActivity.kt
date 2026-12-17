@@ -41,6 +41,10 @@ import com.kadaliao.kaixinguo.model.PlayerState
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReceiver
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
 import com.kadaliao.kaixinguo.cast.PhoneHandoffReceiver
+import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
+import com.kadaliao.kaixinguo.cast.RelayDeviceNames
+import com.kadaliao.kaixinguo.cast.PhoneHandoffRequest
+import com.kadaliao.kaixinguo.cast.PhoneHandoffReply
 import com.kadaliao.kaixinguo.playback.PlaybackService
 import com.kadaliao.kaixinguo.ui.App
 import com.kadaliao.kaixinguo.ui.StartFailed
@@ -62,6 +66,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * MainActivity is the app's one window. It opens `kaixinguo://` links,
@@ -87,6 +93,9 @@ class MainActivity : ComponentActivity() {
     private var diagnosticReceiver: PhoneDiagnosticReceiver? = null
     private val diagnosticPrefs by lazy { getSharedPreferences("diagnostic_receiver", Context.MODE_PRIVATE) }
     private var handoffReceiver: PhoneHandoffReceiver? = null
+    private var incomingHandoffGeneration by mutableStateOf(0L)
+    private var backgroundAbortedHandoffToken: Long? = null
+    private var handoffStopRecorded = false
     private val handoffPrefs by lazy { getSharedPreferences("phone_handoff_receiver", Context.MODE_PRIVATE) }
     private val installStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -194,6 +203,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (!handoffStopRecorded) backgroundAbortedHandoffToken = incomingHandoffGeneration
+        incomingHandoffGeneration++
         stopDiagnosticReceiver()
         stopHandoffReceiver()
         if (installStateReceiverRegistered) {
@@ -237,29 +248,138 @@ class MainActivity : ComponentActivity() {
         val receiver = PhoneHandoffReceiver(this)
         handoffReceiver = receiver
         receiver.start(
-            onPlay = { request ->
-                runOnUiThread {
-                    val model = app.model
-                    if (model == null) {
-                        Toast.makeText(this, "开心果尚未准备好，无法接力播放", Toast.LENGTH_LONG).show()
-                        return@runOnUiThread
-                    }
-                    val payload = request.payload
-                    val title = model.history.get(payload.seriesId)?.title.orEmpty()
-                    model.player.play(payload.seriesId, payload.episode, payload.positionMs / 1000.0)
-                    app.saveSession()
-                    val item = title.ifBlank { "剧集 ${payload.seriesId}" }
-                    Toast.makeText(
-                        this,
-                        "已接力播放：$item · 第 ${payload.episode} 集",
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
+            onPlay = { request, reply ->
+                handleIncomingHandoff(receiver, request, reply)
             },
             onFailure = { message ->
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             },
         )
+    }
+
+    private fun handleIncomingHandoff(
+        receiver: PhoneHandoffReceiver,
+        request: PhoneHandoffRequest,
+        reply: (PhoneHandoffReply) -> Unit,
+    ) {
+        val selfName = receiver.displayName
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                reply(PhoneHandoffReply(request.transferId, false, "$selfName 未在前台运行，接力已中止", state = "cancelled"))
+                return@runOnUiThread
+            }
+            val model = app.model
+            if (model == null) {
+                reply(PhoneHandoffReply(request.transferId, false, "开心果尚未准备好，无法接力播放", state = "failed"))
+                return@runOnUiThread
+            }
+
+            val payload = request.payload
+            val handoffToken = ++incomingHandoffGeneration
+            model.player.play(payload.seriesId, payload.episode, payload.positionMs / 1000.0)
+            app.saveSession()
+
+            model.scope.launch {
+                var replied = false
+                fun sendOnce(value: PhoneHandoffReply) {
+                    if (replied) return
+                    replied = true
+                    runCatching { reply(value) }
+                }
+                try {
+                    val observed = withTimeoutOrNull(34_000L) {
+                        snapshotFlow {
+                            Triple(
+                                model.player.state,
+                                model.player.isPresented,
+                                incomingHandoffGeneration == handoffToken &&
+                                    model.player.seriesID == payload.seriesId &&
+                                    model.player.number == payload.episode,
+                            )
+                        }.first { (playerState, presented, sameTask) ->
+                            !sameTask || !presented || playerState == PlayerState.Idle ||
+                                playerState == PlayerState.Playing || playerState is PlayerState.Failed
+                        }
+                    }
+                    val state = observed?.first
+                    val sameTarget = incomingHandoffGeneration == handoffToken &&
+                        model.player.seriesID == payload.seriesId &&
+                        model.player.number == payload.episode
+                    val current = sameTarget && model.player.isPresented
+                    val resolvedTitle = model.player.page?.series?.title?.takeIf { it.isNotBlank() }
+                        ?: payload.seriesTitle.ifBlank { model.history.get(payload.seriesId)?.title.orEmpty() }
+                    val titlePart = resolvedTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+                    val posPart = if (payload.positionMs > 0L) {
+                        " (${RelayDeviceNames.formatPositionMs(payload.positionMs)})"
+                    } else ""
+
+                    val result = when {
+                        !sameTarget -> {
+                            val msg = if (backgroundAbortedHandoffToken == handoffToken) {
+                                "$selfName 已退到后台，接力已中止"
+                            } else {
+                                "$selfName 的播放任务已被其他操作替代"
+                            }
+                            PhoneHandoffReply(request.transferId, false, msg, state = "cancelled")
+                        }
+                        !current || state == PlayerState.Idle -> {
+                            PhoneHandoffReply(request.transferId, false, "$selfName 已取消当前播放任务", state = "cancelled")
+                        }
+                        state == PlayerState.Playing -> PhoneHandoffReply(
+                            transferId = request.transferId,
+                            accepted = true,
+                            message = "$selfName 已开始播放${titlePart}第 ${payload.episode} 集$posPart",
+                            state = "playing",
+                            seriesId = payload.seriesId,
+                            seriesTitle = resolvedTitle,
+                            episode = payload.episode,
+                            positionMs = payload.positionMs,
+                        )
+                        state is PlayerState.Failed -> {
+                            model.player.leave()
+                            PhoneHandoffReply(request.transferId, false, state.message, state = "failed")
+                        }
+                        else -> {
+                            model.player.leave()
+                            PhoneHandoffReply(request.transferId, false, "$selfName 加载视频超时", state = "timeout")
+                        }
+                    }
+
+                    TvHandoffResultRecord.save(
+                        context = applicationContext,
+                        deviceName = payload.senderName.ifBlank { request.remoteHost.ifBlank { "接力设备" } },
+                        payload = payload.copy(seriesTitle = resolvedTitle),
+                        success = result.accepted,
+                        outcomeUnknown = false,
+                        message = result.message,
+                        deviceType = payload.senderDeviceType.ifBlank { "tv" },
+                        direction = "inbound",
+                        seriesTitle = resolvedTitle,
+                    )
+                    sendOnce(result)
+                    val senderPrefix = payload.senderName.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
+                    Toast.makeText(
+                        applicationContext,
+                        if (result.accepted) "已接收${senderPrefix}接力：${titlePart}第 ${payload.episode} 集$posPart"
+                        else "接力失败：${result.message}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (cancelled: CancellationException) {
+                    sendOnce(PhoneHandoffReply(request.transferId, false, "$selfName 接力等待已取消", state = "cancelled"))
+                    throw cancelled
+                } catch (error: Exception) {
+                    sendOnce(
+                        PhoneHandoffReply(
+                            request.transferId, false, error.message ?: "$selfName 确认播放结果时发生错误", state = "failed",
+                        ),
+                    )
+                } finally {
+                    if (!replied) {
+                        sendOnce(PhoneHandoffReply(request.transferId, false, "$selfName 页面已关闭，接力已中止", state = "cancelled"))
+                    }
+                }
+            }
+        }
     }
 
     private fun stopHandoffReceiver() {
@@ -303,6 +423,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() {
+        handoffStopRecorded = false
         super.onStart()
         startDiagnosticReceiverIfEnabled()
         // Connecting to the session starts its service, which keeps the
@@ -314,6 +435,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        backgroundAbortedHandoffToken = incomingHandoffGeneration
+        handoffStopRecorded = true
+        incomingHandoffGeneration++
         followUpScanJob?.cancel()
         followUpScanJob = null
         stopDiagnosticReceiver()

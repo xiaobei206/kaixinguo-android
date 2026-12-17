@@ -65,6 +65,55 @@ class PhoneHandoffProtocolTest {
         )
     }
 
+    @Test
+    fun parsesDeviceInfoProbeAndAppleHardwareModels() {
+        val probe = JSONObject()
+            .put("protocol", 1)
+            .put("type", "device_info")
+            .put("transferId", "probe-1")
+            .toString()
+        assertEquals("probe-1", parsePhoneDeviceInfoRequest(probe)?.transferId)
+
+        val ack = JSONObject()
+            .put("protocol", 1)
+            .put("type", "device_info_ack")
+            .put("transferId", "probe-1")
+            .put("accepted", true)
+            .put("deviceId", "ios-uuid-1")
+            .put("displayName", "iPhone14,2")
+            .put("manufacturer", "Apple")
+            .put("model", "iPhone14,2")
+            .put("shortCode", "99aabb")
+            .put("deviceType", "phone")
+            .put("platform", "ios")
+            .put("appName", "贝小果")
+            .toString()
+        val parsed = parseDeviceInfoReply(ack, "probe-1")
+        assertEquals("ios-uuid-1", parsed.deviceId)
+        assertEquals("贝小果", parsed.appName)
+        assertEquals("iPhone 13 Pro", RelayDeviceNames.readableModelName(parsed.model))
+        assertEquals(
+            "iPhone 13 Pro",
+            RelayDeviceNames.discoveredDisplayName(parsed.displayName, parsed.manufacturer, parsed.model, true, "beixiaoguo-ios"),
+        )
+    }
+
+    @Test
+    fun preservesOptionalTitleAndSenderFieldsOnPlayRequest() {
+        val raw = JSONObject(body(target = deviceId, episode = 5, positionMs = 83_000L))
+            .put("seriesTitle", "测试剧名")
+            .put("senderName", "客厅电视")
+            .put("senderDeviceId", "tv-1")
+            .put("senderDeviceType", "tv")
+            .toString()
+        val parsed = parsePhoneHandoffRequest(raw, deviceId)
+        assertNotNull(parsed)
+        assertEquals("测试剧名", parsed!!.payload.seriesTitle)
+        assertEquals("客厅电视", parsed.payload.senderName)
+        assertEquals("tv", parsed.payload.senderDeviceType)
+        assertEquals("01:23", RelayDeviceNames.formatPositionMs(parsed.payload.positionMs))
+    }
+
     private fun body(
         target: String,
         episode: Int = 2,

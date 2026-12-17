@@ -40,6 +40,9 @@ import com.kadaliao.kaixinguo.cast.TvHandoffClient
 import com.kadaliao.kaixinguo.cast.TvHandoffException
 import com.kadaliao.kaixinguo.cast.TvHandoffPayload
 import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
+import com.kadaliao.kaixinguo.cast.RelayDeviceNames
+import com.kadaliao.kaixinguo.cast.PhoneHandoffReceiver
+import androidx.compose.material.icons.filled.Tablet
 import com.kadaliao.kaixinguo.model.AppModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -98,17 +101,35 @@ fun TvHandoffButton(
     fun currentPayload(): TvHandoffPayload? {
         val player = model.player
         val id = player.seriesID
+        val selfName = RelayDeviceNames.currentPhoneModel()
+        val selfDeviceId = PhoneHandoffReceiver.getOrCreateDeviceId(context)
+        val selfType = RelayDeviceNames.currentDeviceType(context)
         if (player.isPresented && !id.isNullOrBlank() && player.number > 0) {
             val raw = player.video.position
             val fallback = model.history.get(id)?.takeIf { it.episode == player.number && !it.finished }?.position ?: 0.0
             val seconds = if (raw.isFinite() && raw >= 0.0) raw else fallback
-            val snapshot = TvHandoffPayload(id, player.number, (seconds * 1000.0).toLong().coerceAtLeast(0L))
+            val title = player.page?.series?.title.orEmpty()
+                .ifBlank { model.history.get(id)?.title.orEmpty() }
+            val snapshot = TvHandoffPayload(
+                seriesId = id,
+                episode = player.number,
+                positionMs = (seconds * 1000.0).toLong().coerceAtLeast(0L),
+                seriesTitle = title,
+                senderName = selfName,
+                senderDeviceId = selfDeviceId,
+                senderDeviceType = selfType,
+            )
             recent = snapshot
             snapshot.save(context)
             return snapshot
         }
-        return recent ?: TvHandoffPayload.load(context)
+        return (recent ?: TvHandoffPayload.load(context))?.copy(
+            senderName = selfName,
+            senderDeviceId = selfDeviceId,
+            senderDeviceType = selfType,
+        )
     }
+
 
     IconButton(
         onClick = {
@@ -128,7 +149,7 @@ fun TvHandoffButton(
             onDismissRequest = {
                 if (!sending) dismissDialog()
             },
-            title = { Text("选择接力设备") },
+            title = { Text("\"搜索同一局域网内的红果 TV、开心果 Android 和贝小果 iOS。选择设备后交接剧集与播放进度，等待对方真正起播后回显结果。\"") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -174,28 +195,42 @@ fun TvHandoffButton(
                                                 try {
                                                     val response = TvHandoffClient.send(device, payload)
                                                     if (response.accepted) {
+                                                        val peerName = response.displayName.ifBlank { device.displayName }
+                                                        val confirmedTitle = response.seriesTitle.ifBlank {
+                                                            payload.seriesTitle.ifBlank { model.history.get(payload.seriesId)?.title.orEmpty() }
+                                                        }
                                                         TvHandoffResultRecord.save(
-                                                            application, device.displayName, payload,
-                                                            success = true, outcomeUnknown = false,
-                                                            message = response.message.ifBlank { "目标设备已确认接收接力请求" },
+                                                            context = application,
+                                                            deviceName = peerName,
+                                                            payload = payload.copy(seriesTitle = confirmedTitle),
+                                                            success = true,
+                                                            outcomeUnknown = false,
+                                                            message = response.message,
+                                                            deviceType = response.deviceType.ifBlank { device.deviceType },
+                                                            direction = "outbound",
+                                                            seriesTitle = confirmedTitle,
                                                         )
                                                         if (active) {
                                                             player.leave()
                                                             application.saveSession()
                                                         }
-                                                        val title = model.history.get(payload.seriesId)?.title.orEmpty()
-                                                        val item = title.ifBlank { "第 ${payload.episode} 集" }
                                                         Toast.makeText(
                                                             application,
-                                                            "接力成功：${device.displayName} 已接受播放任务（$item）",
+                                                            "接力成功：${response.message}",
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                         dismissDialog()
                                                     } else {
                                                         TvHandoffResultRecord.save(
-                                                            application, device.displayName, payload,
-                                                            success = false, outcomeUnknown = false,
+                                                            context = application,
+                                                            deviceName = response.displayName.ifBlank { device.displayName },
+                                                            payload = payload,
+                                                            success = false,
+                                                            outcomeUnknown = false,
                                                             message = response.message,
+                                                            deviceType = response.deviceType.ifBlank { device.deviceType },
+                                                            direction = "outbound",
+                                                            seriesTitle = payload.seriesTitle,
                                                         )
                                                         if (resumeOnFailure) player.video.play()
                                                         error = response.message
@@ -231,7 +266,14 @@ fun TvHandoffButton(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Icon(if (device.isPhone) Icons.Filled.Smartphone else Icons.Filled.Tv, contentDescription = null)
+                                        Icon(
+                                            when (device.deviceType.lowercase()) {
+                                                "tv" -> Icons.Filled.Tv
+                                                "tablet" -> Icons.Filled.Tablet
+                                                else -> Icons.Filled.Smartphone
+                                            },
+                                            contentDescription = null,
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(device.displayName, style = MaterialTheme.typography.titleSmall)
                                             Text(

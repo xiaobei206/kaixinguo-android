@@ -346,15 +346,16 @@ fun MineScreen() {
                 line("tv-handoff-status") {
                     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Text(
-                            "最近一次设备接力",
+                            if (result.direction == "inbound") "最近一次接收接力" else "最近一次发起接力",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             when {
-                                result.success -> "接力成功 · 目标设备已确认接收"
-                                result.outcomeUnknown -> "接力状态未知 · 尚未收到目标设备确认"
-                                else -> "投屏未成功"
+                                result.success && result.direction == "inbound" -> "接收成功 · 本机已确认开始播放"
+                                result.success -> "接力成功 · ${result.deviceName} 已确认开始播放"
+                                result.outcomeUnknown -> "接力状态未知 · 尚未收到对方确认"
+                                else -> "接力未成功"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = when {
@@ -363,9 +364,20 @@ fun MineScreen() {
                                 else -> MaterialTheme.colorScheme.error
                             },
                         )
-                        Text("${result.deviceName} · 第 ${result.episode} 集", style = MaterialTheme.typography.bodyMedium)
+                        val titlePart = result.seriesTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+                        val posPart = if (result.positionMs > 0L) {
+                            " · ${com.kadaliao.kaixinguo.cast.RelayDeviceNames.formatPositionMs(result.positionMs)}"
+                        } else ""
+                        Text(
+                            "${result.deviceName} · ${titlePart}第 ${result.episode} 集$posPart",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                         if (result.message.isNotBlank()) {
-                            Text(result.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                result.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Text(
                             SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(result.completedAt)),
@@ -375,6 +387,7 @@ fun MineScreen() {
                     }
                 }
             }
+
             if (watched.isNotEmpty()) {
                 line("watched-title") { SectionTitle("最近观看") }
                 line("watched") {

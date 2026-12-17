@@ -1,11 +1,13 @@
 package com.kadaliao.kaixinguo.cast
 
+import android.content.Context
 import android.os.Build
 import java.util.Locale
 
-/** Human-readable relay names without changing a receiver's stable ID or short code. */
+/** Human-readable relay names shared across Android phones, tablets, Android TV, and future iOS 15 peers. */
 internal object RelayDeviceNames {
     private val modelNames = mapOf(
+        // Redmi K50 - K90
         "22041211AC" to "Redmi K50",
         "22011211C" to "Redmi K50 Pro",
         "21121210C" to "Redmi K50 Gaming",
@@ -26,14 +28,52 @@ internal object RelayDeviceNames {
         "25102RKBEC" to "REDMI K90 Pro Max",
         "25102RK69C" to "REDMI K90 Pro Max ALSC",
         "2604FRK1EC" to "REDMI K90 Max",
+        // Apple iOS 15+ hardware identifiers (for future beixiaoguo iOS interoperability)
+        "IPHONE11,2" to "iPhone XS",
+        "IPHONE11,4" to "iPhone XS Max",
+        "IPHONE11,6" to "iPhone XS Max",
+        "IPHONE11,8" to "iPhone XR",
+        "IPHONE12,1" to "iPhone 11",
+        "IPHONE12,3" to "iPhone 11 Pro",
+        "IPHONE12,5" to "iPhone 11 Pro Max",
+        "IPHONE12,8" to "iPhone SE (2nd)",
+        "IPHONE13,1" to "iPhone 12 mini",
+        "IPHONE13,2" to "iPhone 12",
+        "IPHONE13,3" to "iPhone 12 Pro",
+        "IPHONE13,4" to "iPhone 12 Pro Max",
+        "IPHONE14,2" to "iPhone 13 Pro",
+        "IPHONE14,3" to "iPhone 13 Pro Max",
+        "IPHONE14,4" to "iPhone 13 mini",
+        "IPHONE14,5" to "iPhone 13",
+        "IPHONE14,6" to "iPhone SE (3rd)",
+        "IPHONE14,7" to "iPhone 14",
+        "IPHONE14,8" to "iPhone 14 Plus",
+        "IPHONE15,2" to "iPhone 14 Pro",
+        "IPHONE15,3" to "iPhone 14 Pro Max",
+        "IPHONE15,4" to "iPhone 15",
+        "IPHONE15,5" to "iPhone 15 Plus",
+        "IPHONE16,1" to "iPhone 15 Pro",
+        "IPHONE16,2" to "iPhone 15 Pro Max",
+        "IPHONE17,1" to "iPhone 16 Pro",
+        "IPHONE17,2" to "iPhone 16 Pro Max",
+        "IPHONE17,3" to "iPhone 16",
+        "IPHONE17,4" to "iPhone 16 Plus",
+        "IPHONE17,5" to "iPhone 16e",
     )
 
     fun currentPhoneModel(): String {
         val buildModel = Build.MODEL.orEmpty().trim()
         val propertyModel = systemProperty("ro.product.model").ifBlank { buildModel }
         val mapped = readableModelName(buildModel) ?: readableModelName(propertyModel)
-        val marketName = systemProperty("ro.product.marketname")
-        // Retain a known special-edition identity even if the vendor property is generic.
+        val marketName = firstNonBlankProperty(
+            "ro.product.marketname",
+            "ro.product.odm.marketname",
+            "ro.product.vendor.marketname",
+            "ro.config.marketing_name",
+            "ro.vendor.oplus.market.name",
+            "ro.oppo.market.name",
+            "ro.vivo.market.name",
+        )
         return when {
             mapped?.contains("ALSC", ignoreCase = true) == true -> mapped
             marketName.isNotBlank() -> marketName
@@ -43,10 +83,60 @@ internal object RelayDeviceNames {
         }
     }
 
+    fun currentDeviceType(context: Context): String {
+        val sw = runCatching { context.resources.configuration.smallestScreenWidthDp }.getOrDefault(0)
+        return if (sw >= 600) "tablet" else "phone"
+    }
+
+    fun deviceKindLabel(deviceType: String): String = when (deviceType.lowercase(Locale.ROOT)) {
+        "tv" -> "电视"
+        "tablet" -> "平板"
+        else -> "手机"
+    }
+
+    fun inferAppNameFromService(serviceName: String, deviceType: String): String {
+        val clean = serviceName.trim()
+        return when {
+            clean.startsWith("kaixinguo-", ignoreCase = true) -> "开心果"
+            clean.startsWith("beixiaoguo-", ignoreCase = true) -> "贝小果"
+            clean.startsWith("hongguotv-", ignoreCase = true) || deviceType == "tv" -> "红果 TV Next"
+            else -> ""
+        }
+    }
+
+    fun formatPositionMs(positionMs: Long): String {
+        val totalSeconds = (positionMs.coerceAtLeast(0L) / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
+        }
+    }
+
     fun readableModelName(value: String): String? {
         val normalized = value.trim().uppercase(Locale.ROOT)
+        if (normalized.isEmpty()) return null
         val code = normalized.substringAfterLast(' ').trim()
         return modelNames[normalized] ?: modelNames[code]
+    }
+
+    private fun friendlyPhoneServiceName(serviceName: String): String {
+        val clean = serviceName.trim()
+        if (clean.isBlank()) return "手机"
+        return when {
+            clean.startsWith("kaixinguo-", ignoreCase = true) -> {
+                val suffix = clean.substringAfter('-', "").trim()
+                if (suffix.isNotEmpty()) "开心果 ($suffix)" else "开心果"
+            }
+            clean.startsWith("beixiaoguo-", ignoreCase = true) -> {
+                val suffix = clean.substringAfter('-', "").trim()
+                if (suffix.isNotEmpty()) "贝小果 ($suffix)" else "贝小果"
+            }
+            else -> clean
+        }
     }
 
     fun discoveredDisplayName(
@@ -56,18 +146,33 @@ internal object RelayDeviceNames {
         isPhone: Boolean,
         serviceName: String,
     ): String {
-        if (!isPhone) return label.trim().ifBlank { serviceName }
+        if (!isPhone) {
+            val cleanLabel = label.trim()
+            if (cleanLabel.isNotBlank()) return cleanLabel
+            val cleanModel = readableModelName(model) ?: model.trim()
+            if (cleanModel.isNotBlank()) {
+                val cleanMfr = manufacturer.trim()
+                return if (cleanMfr.isNotBlank() && !cleanModel.startsWith(cleanMfr, ignoreCase = true)) {
+                    "$cleanMfr $cleanModel"
+                } else {
+                    cleanModel
+                }
+            }
+            return serviceName
+        }
         val cleanLabel = label.trim()
         val genericLabels = setOf(
-            "", "开心果 Android", "贝小果 Android", "贝小果 iOS", "贝小果 iOS 16.1",
-            "iPhone/iPad", "Android 手机",
+            "", "开心果 android", "贝小果 android", "贝小果 ios", "贝小果 ios 15", "贝小果 ios 16.1",
+            "iphone/ipad", "iphone", "ipad", "android 手机", "手机", "phone", "android phone",
         )
-        if (cleanLabel !in genericLabels) return cleanLabel
+        if (cleanLabel.lowercase(Locale.ROOT) !in genericLabels) {
+            return readableModelName(cleanLabel) ?: cleanLabel
+        }
         return readableModelName(model)
-            ?: model.trim().takeIf { it.isNotBlank() && it !in genericLabels }
-            ?: cleanLabel.takeIf { it.isNotBlank() }
-            ?: manufacturer.trim().takeIf { it.isNotBlank() }?.let { "$it 手机" }
-            ?: "手机"
+            ?: model.trim().takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in genericLabels }
+            ?: manufacturer.trim().takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in genericLabels }
+                ?.let { "$it 手机" }
+            ?: friendlyPhoneServiceName(serviceName)
     }
 
     fun detail(
@@ -76,14 +181,32 @@ internal object RelayDeviceNames {
         model: String,
         shortCode: String,
         isPhone: Boolean,
+        host: String = "",
+        appName: String = "",
     ): String {
         val code = shortCode.trim().takeIf { it.isNotEmpty() }?.let { "编号 $it" }
-        if (isPhone) return code.orEmpty()
-        return listOf(
-            manufacturer.trim().takeIf { it.isNotEmpty() },
-            model.trim().takeIf { it.isNotEmpty() && !it.equals(displayName, ignoreCase = true) },
+        val cleanHost = host.trim().takeIf { it.isNotEmpty() }
+        val cleanApp = appName.trim().takeIf {
+            it.isNotEmpty() && !displayName.startsWith(it, ignoreCase = true)
+        }
+        if (isPhone) {
+            return listOfNotNull(cleanApp, code ?: cleanHost).joinToString(" · ")
+        }
+        return listOfNotNull(
+            cleanApp,
+            manufacturer.trim().takeIf { it.isNotEmpty() && !displayName.contains(it, ignoreCase = true) },
+            model.trim().takeIf { it.isNotEmpty() && !displayName.contains(it, ignoreCase = true) },
             code,
-        ).filterNotNull().joinToString(" · ")
+            if (code == null) cleanHost else null,
+        ).joinToString(" · ")
+    }
+
+    private fun firstNonBlankProperty(vararg keys: String): String {
+        for (key in keys) {
+            val value = systemProperty(key)
+            if (value.isNotBlank()) return value
+        }
+        return ""
     }
 
     private fun systemProperty(key: String): String = runCatching {
