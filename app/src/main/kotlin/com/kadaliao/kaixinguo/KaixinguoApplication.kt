@@ -55,9 +55,12 @@ class KaixinguoApplication : Application() {
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
         val mediaCache = PlaybackMediaCache(this)
-        val http = mediaCache.wrap(upstream)
-        val streams = StreamRegistry(http, mediaCache)
-        video = ExoVideo(this, streams, http)
+        // Playback transfer stats belong to the active episode only. Source inspection
+        // and body prefetch share the same disk/RAM cache but must not pollute that trace.
+        val playbackHttp = mediaCache.wrap(upstream, diagnosticsEnabled = true)
+        val prefetchHttp = mediaCache.wrap(upstream, diagnosticsEnabled = false)
+        val streams = StreamRegistry(prefetchHttp, mediaCache)
+        video = ExoVideo(this, streams, playbackHttp)
         covers = CoverStore(File(cacheDir, "covers"))
         try {
             val client = OpenhongguoClient.create(
