@@ -182,6 +182,7 @@ class TvDiscovery(context: Context) {
     private val discoveredNames = HashSet<String>()
     private var resolvingActive = false
     private var activeResolveName: String? = null
+    private var resolveTimeoutTask: Runnable? = null
     private var generation = 0L
 
     @Volatile private var onChanged: ((List<TvDevice>) -> Unit)? = null
@@ -257,6 +258,8 @@ class TvDiscovery(context: Context) {
         discoveryListeners.clear()
         synchronized(resolveLock) {
             generation++
+            resolveTimeoutTask?.let(mainHandler::removeCallbacks)
+            resolveTimeoutTask = null
             pendingResolve.clear()
             queuedNames.clear()
             discoveredNames.clear()
@@ -284,15 +287,42 @@ class TvDiscovery(context: Context) {
 
     private fun resolveNext(serviceInfo: NsdServiceInfo, runGen: Long) {
         val sourceKey = serviceKey(serviceInfo)
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val timeoutTask = Runnable {
+            if (!completed.compareAndSet(false, true)) return@Runnable
+            synchronized(resolveLock) {
+                if (resolveTimeoutTask === this) resolveTimeoutTask = null
+            }
+            Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
+            finishAndPump(sourceKey, runGen)
+        }
+        synchronized(resolveLock) {
+            if (generation != runGen || activeResolveName != sourceKey) return
+            resolveTimeoutTask?.let(mainHandler::removeCallbacks)
+            resolveTimeoutTask = timeoutTask
+        }
+        mainHandler.postDelayed(timeoutTask, 4_000L)
+
+        fun completeResolution() {
+            mainHandler.removeCallbacks(timeoutTask)
+            synchronized(resolveLock) {
+                if (resolveTimeoutTask === timeoutTask) resolveTimeoutTask = null
+            }
+        }
+
         try {
             @Suppress("DEPRECATION")
             manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                    if (!completed.compareAndSet(false, true)) return
+                    completeResolution()
                     Log.d(TAG, "Resolve failed: ${info.serviceName} ($errorCode)")
                     finishAndPump(sourceKey, runGen)
                 }
 
                 override fun onServiceResolved(info: NsdServiceInfo) {
+                    if (!completed.compareAndSet(false, true)) return
+                    completeResolution()
                     val host = info.host?.hostAddress
                     val shouldPublish = synchronized(resolveLock) {
                         generation == runGen && sourceKey in discoveredNames
@@ -325,6 +355,8 @@ class TvDiscovery(context: Context) {
                 }
             })
         } catch (e: Exception) {
+            if (!completed.compareAndSet(false, true)) return
+            completeResolution()
             Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
             finishAndPump(sourceKey, runGen)
         }
