@@ -372,7 +372,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         val s = stream!!
         while (true) {
             closeUpstream()
-            val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+            val ds = http.createDataSource()
             try {
                 val request = DataSpec.Builder().setUri(s.sources[source]).setPosition(position)
                 // Leave length unset for an unknown-size stream. Sending a Range ending at
