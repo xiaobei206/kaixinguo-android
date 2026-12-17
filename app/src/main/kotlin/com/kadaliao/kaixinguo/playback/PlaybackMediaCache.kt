@@ -32,6 +32,36 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/** Count set bits in [from, to) without allocating a temporary BitSet. */
+internal fun countSetBitsForRange(valid: BitSet, from: Int, to: Int): Int {
+    if (from >= to) return 0
+    val firstSet = valid.nextSetBit(from)
+    if (firstSet < 0 || firstSet >= to) return 0
+    if (firstSet == from && valid.nextClearBit(from) >= to) return to - from
+    var count = 0
+    var bit = firstSet
+    while (bit >= 0 && bit < to) {
+        val runEnd = minOf(valid.nextClearBit(bit), to)
+        count += runEnd - bit
+        if (runEnd >= to) break
+        bit = valid.nextSetBit(runEnd)
+    }
+    return count
+}
+
+/** Returns null when Android's memory callback is informational rather than a trim request. */
+@Suppress("DEPRECATION")
+internal fun ramTrimTargetBytes(level: Int, allocatedBytes: Long): Long? = when (level) {
+    ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> null
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+    ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> allocatedBytes.coerceAtLeast(0L) / 2L
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+    ComponentCallbacks2.TRIM_MEMORY_MODERATE -> allocatedBytes.coerceAtLeast(0L) / 4L
+    ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0L
+    else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else null
+}
+
 /**
  * Signed CDN URLs often rotate their query credentials while the underlying MP4 path remains stable.
  * Remove only known authorization/expiry parameters from the disk-cache key; actual network URLs are untouched.
@@ -338,23 +368,6 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         return copied
     }
 
-    /** Counts valid bytes without allocating a temporary BitSet for each network write. */
-    private fun countSetBits(valid: BitSet, from: Int, to: Int): Int {
-        if (from >= to) return 0
-        val firstSet = valid.nextSetBit(from)
-        if (firstSet < 0 || firstSet >= to) return 0
-        if (firstSet == from && valid.nextClearBit(from) >= to) return to - from
-        var count = 0
-        var bit = firstSet
-        while (bit >= 0 && bit < to) {
-            val runEnd = minOf(valid.nextClearBit(bit), to)
-            count += runEnd - bit
-            if (runEnd >= to) break
-            bit = valid.nextSetBit(runEnd)
-        }
-        return count
-    }
-
     /** Stores original encrypted bytes at the exact source offsets; returns bytes retained. */
     fun storeMemory(uri: String, position: Long, source: ByteArray, offset: Int, length: Int, priority: Int): Int {
         if (length <= 0 || position < 0) return 0
@@ -367,7 +380,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val chunk = getOrCreateChunkLocked(key, priority) ?: break
                 val inChunk = (at % RAM_CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, RAM_CHUNK_BYTES - inChunk)
-                val oldValid = countSetBits(chunk.valid, inChunk, inChunk + count)
+                val oldValid = countSetBitsForRange(chunk.valid, inChunk, inChunk + count)
                 System.arraycopy(source, offset + copied, chunk.bytes, inChunk, count)
                 chunk.valid.set(inChunk, inChunk + count)
                 val added = count - oldValid
@@ -529,20 +542,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         )
     }
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
-        val trimFraction = when (level) {
-            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> return
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
-            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 2
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
-            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> 4
-            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0
-            else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0 else return
-        }
         synchronized(memoryLock) {
-            val target = if (trimFraction == 0) 0L else memoryAllocatedBytes / trimFraction
+            val target = ramTrimTargetBytes(level, memoryAllocatedBytes) ?: return
             trimMemoryLocked(target)
         }
     }
