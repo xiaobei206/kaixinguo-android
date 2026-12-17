@@ -24,7 +24,7 @@ enum class Info {
  * samples were encrypted with the JDK's own CTR mode, so the test does not
  * check the decryptor against itself.
  */
-class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, ivSize: Int = 8) {
+class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private val ivSize: Int = 8) {
     val key = ByteArray(16) { (it * 7 + 3).toByte() }
     var file = ByteArray(0) // encrypted
     var clear = ByteArray(0) // what decrypting it must give
