@@ -32,6 +32,36 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
+/** Count set bits in [from, to) without allocating a temporary BitSet. */
+internal fun countSetBitsForRange(valid: BitSet, from: Int, to: Int): Int {
+    if (from >= to) return 0
+    val firstSet = valid.nextSetBit(from)
+    if (firstSet < 0 || firstSet >= to) return 0
+    if (firstSet == from && valid.nextClearBit(from) >= to) return to - from
+    var count = 0
+    var bit = firstSet
+    while (bit >= 0 && bit < to) {
+        val runEnd = minOf(valid.nextClearBit(bit), to)
+        count += runEnd - bit
+        if (runEnd >= to) break
+        bit = valid.nextSetBit(runEnd)
+    }
+    return count
+}
+
+/** Returns null when Android's memory callback is informational rather than a trim request. */
+@Suppress("DEPRECATION")
+internal fun ramTrimTargetBytes(level: Int, allocatedBytes: Long): Long? = when (level) {
+    ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> null
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+    ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> allocatedBytes.coerceAtLeast(0L) / 2L
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+    ComponentCallbacks2.TRIM_MEMORY_MODERATE -> allocatedBytes.coerceAtLeast(0L) / 4L
+    ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0L
+    else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else null
+}
+
 /**
  * Signed CDN URLs often rotate their query credentials while the underlying MP4 path remains stable.
  * Remove only known authorization/expiry parameters from the disk-cache key; actual network URLs are untouched.
@@ -46,7 +76,7 @@ private val transientMediaQueryParameters = setOf(
     "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
 )
 
-private fun canonicalMediaCacheKey(raw: String): String = runCatching {
+internal fun canonicalMediaCacheKey(raw: String): String = runCatching {
     val uri = Uri.parse(raw)
     val names = uri.queryParameterNames
     if (names.none { it.lowercase() in transientMediaQueryParameters }) {
@@ -96,7 +126,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val memoryLock = Any()
     private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
     private val priorityBuckets = Array(5) { LinkedHashSet<ChunkKey>() }
-    private val chunksPerUri = HashMap<String, Int>()
+    private val chunkKeysByUri = HashMap<String, HashSet<ChunkKey>>()
     private val activeBands = HashMap<String, Long>()
     private var memoryAllocatedBytes = 0L
     private var memoryCachedBytes = 0L
@@ -186,11 +216,14 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     /** OFF bypasses cache; ON_DEMAND bypasses it until a network failure; ACTIVE reads and writes. */
-    fun wrap(upstream: DataSource.Factory): DataSource.Factory {
+    fun wrap(
+        upstream: DataSource.Factory,
+        diagnosticsEnabled: Boolean = true,
+    ): DataSource.Factory {
         val measuredUpstream = object : DataSource.Factory {
             override fun createDataSource(): DataSource = upstream.createDataSource().apply {
                 addTransferListener(networkTransferListener)
-                addTransferListener(PlaybackDiagnostics)
+                if (diagnosticsEnabled) addTransferListener(PlaybackDiagnostics)
             }
         }
         return object : DataSource.Factory {
@@ -350,7 +383,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val chunk = getOrCreateChunkLocked(key, priority) ?: break
                 val inChunk = (at % RAM_CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, RAM_CHUNK_BYTES - inChunk)
-                val oldValid = chunk.valid.get(inChunk, inChunk + count).cardinality()
+                val oldValid = countSetBitsForRange(chunk.valid, inChunk, inChunk + count)
                 System.arraycopy(source, offset + copied, chunk.bytes, inChunk, count)
                 chunk.valid.set(inChunk, inChunk + count)
                 val added = count - oldValid
@@ -382,7 +415,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val created = RamChunk(requestedPriority)
         chunks[key] = created
         priorityBuckets[requestedPriority].add(key)
-        chunksPerUri[key.uri] = (chunksPerUri[key.uri] ?: 0) + 1
+        chunkKeysByUri.getOrPut(key.uri) { HashSet() }.add(key)
         memoryAllocatedBytes += created.allocatedBytes
         return created
     }
@@ -407,8 +440,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             if (activeBands[uri] == band) return
             activeBands[uri] = band
-            for ((key, chunk) in chunks) {
-                if (key.uri != uri) continue
+            val keys = chunkKeysByUri[uri] ?: return
+            for (key in keys) {
+                val chunk = chunks[key] ?: continue
                 val chunkStart = key.index * RAM_CHUNK_BYTES
                 val nextPriority = if (chunkStart + RAM_CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
                 if (nextPriority != chunk.priority) moveChunkPriorityLocked(key, chunk, nextPriority)
@@ -419,8 +453,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     /** Older episodes become the first eviction candidates while the current stream stays hot. */
     fun demoteMemory(uri: String) {
         synchronized(memoryLock) {
-            chunks.forEach { (key, chunk) ->
-                if (key.uri == uri && chunk.priority != 1) moveChunkPriorityLocked(key, chunk, 1)
+            val keys = chunkKeysByUri[uri] ?: return
+            for (key in keys) {
+                val chunk = chunks[key] ?: continue
+                if (chunk.priority != 1) moveChunkPriorityLocked(key, chunk, 1)
             }
         }
     }
@@ -432,7 +468,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun releaseMemory(uri: String) {
         synchronized(memoryLock) {
-            val keys = chunks.keys.filter { it.uri == uri }
+            val keys = chunkKeysByUri[uri]?.toList().orEmpty()
             keys.forEach(::removeChunkLocked)
             activeBands.remove(uri)
         }
@@ -441,8 +477,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private fun removeChunkLocked(key: ChunkKey) {
         val removed = chunks.remove(key) ?: return
         priorityBuckets[removed.priority.coerceIn(1, 4)].remove(key)
-        val count = (chunksPerUri[key.uri] ?: 1) - 1
-        if (count <= 0) chunksPerUri.remove(key.uri) else chunksPerUri[key.uri] = count
+        chunkKeysByUri[key.uri]?.let { keys ->
+            keys.remove(key)
+            if (keys.isEmpty()) chunkKeysByUri.remove(key.uri)
+        }
         memoryAllocatedBytes = (memoryAllocatedBytes - removed.allocatedBytes).coerceAtLeast(0L)
         memoryCachedBytes = (memoryCachedBytes - removed.validBytes).coerceAtLeast(0L)
     }
@@ -476,11 +514,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 effectiveMemoryBudgetLocked(),
                 memoryAllocatedBytes,
                 memoryCachedBytes,
-                chunksPerUri.size.toLong(),
+                chunkKeysByUri.size.toLong(),
             )
         }
         val initialized = diskCacheDelegate.isInitialized()
-        val diskUsed = if (initialized) evictor.cachedBytes else 0L
+        val diskUsed = if (initialized) {
+            runCatching { diskCacheDelegate.value.cacheSpace }.getOrElse { evictor.cachedBytes }
+        } else {
+            0L
+        }
         val status = when {
             diskError.isNotBlank() -> "缓存异常：已旁路闪存，继续网络读取"
             config.diskLimitMiB <= 0 -> "磁盘容量为 0，闪存缓存停用"
@@ -508,9 +550,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     override fun onTrimMemory(level: Int) {
-        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
         synchronized(memoryLock) {
-            val target = if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else memoryAllocatedBytes / 2
+            val target = ramTrimTargetBytes(level, memoryAllocatedBytes) ?: return
             trimMemoryLocked(target)
         }
     }

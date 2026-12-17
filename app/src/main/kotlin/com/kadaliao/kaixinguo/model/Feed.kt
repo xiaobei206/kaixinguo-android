@@ -206,6 +206,7 @@ class Feed(
         val fetch = fetch ?: return
         cancelScheduledRetry()
         if (loading) return
+        val wasStarted = started
         loading = true
         started = true
         recordRequest("")
@@ -233,6 +234,7 @@ class Feed(
             }
             onPage?.invoke(p)
         } catch (e: CancellationException) {
+            if (cards.isEmpty() && !wasStarted) started = false
             throw e
         } catch (e: Exception) {
             error = e

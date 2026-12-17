@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +52,6 @@ fun TvHandoffButton(
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as KaixinguoApplication
-    val scope = rememberCoroutineScope()
     val discovery = remember(context) { TvDiscovery(context) }
     var showDialog by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
@@ -76,24 +74,6 @@ fun TvHandoffButton(
             if (devices.isEmpty()) {
                 error = "暂时没有发现接力设备。请确认目标设备已打开接收功能，并连接同一个 Wi-Fi。"
             }
-        }
-    }
-
-    LaunchedEffect(model) {
-        while (true) {
-            val player = model.player
-            val id = player.seriesID
-            if (player.isPresented && !id.isNullOrBlank() && player.number > 0) {
-                val raw = player.video.position
-                val fallback = model.history.get(id)?.takeIf { it.episode == player.number && !it.finished }?.position ?: 0.0
-                val seconds = if (raw.isFinite() && raw >= 0.0) raw else fallback
-                val snapshot = TvHandoffPayload(id, player.number, (seconds * 1000.0).toLong().coerceAtLeast(0L))
-                if (snapshot != recent) {
-                    recent = snapshot
-                    snapshot.save(context)
-                }
-            }
-            delay(2_000)
         }
     }
 
@@ -122,13 +102,17 @@ fun TvHandoffButton(
             val raw = player.video.position
             val fallback = model.history.get(id)?.takeIf { it.episode == player.number && !it.finished }?.position ?: 0.0
             val seconds = if (raw.isFinite() && raw >= 0.0) raw else fallback
-            return TvHandoffPayload(id, player.number, (seconds * 1000.0).toLong().coerceAtLeast(0L))
+            val snapshot = TvHandoffPayload(id, player.number, (seconds * 1000.0).toLong().coerceAtLeast(0L))
+            recent = snapshot
+            snapshot.save(context)
+            return snapshot
         }
         return recent ?: TvHandoffPayload.load(context)
     }
 
     IconButton(
         onClick = {
+            currentPayload()
             onDialogVisibilityChanged(true)
             showDialog = true
             search()
@@ -186,7 +170,7 @@ fun TvHandoffButton(
                                                 player.number == payload.episode
                                             val resumeOnFailure = active && player.playing
                                             if (active) player.video.pause()
-                                            scope.launch {
+                                            model.scope.launch {
                                                 try {
                                                     val response = TvHandoffClient.send(device, payload)
                                                     if (response.accepted) {

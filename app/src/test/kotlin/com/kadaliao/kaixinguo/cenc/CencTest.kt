@@ -1,6 +1,7 @@
 package com.kadaliao.kaixinguo.cenc
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -23,7 +24,7 @@ enum class Info {
  * samples were encrypted with the JDK's own CTR mode, so the test does not
  * check the decryptor against itself.
  */
-class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
+class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private val ivSize: Int = 8) {
     val key = ByteArray(16) { (it * 7 + 3).toByte() }
     var file = ByteArray(0) // encrypted
     var clear = ByteArray(0) // what decrypting it must give
@@ -32,7 +33,9 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         val rng = SplitMix(42)
         val sizes = List(count) { 3000 + (rng.next() % 9000u).toInt() }
         val plain = sizes.map { n -> ByteArray(n) { rng.next().toByte() } }
-        val ivs = List(count) { ByteArray(8) { rng.next().toByte() } }
+        val ivs = List(count) {
+            if (ivSize == 0) ByteArray(8) { it.toByte() } else ByteArray(8) { rng.next().toByte() }
+        }
         val subs = sizes.map { n ->
             if (info == Info.SENC_SUBSAMPLES) listOf(100 to 1000, 37 to n - 100 - 1000 - 37 - 50, 50 to 0) else emptyList()
         }
@@ -40,7 +43,7 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         // Two passes: the second knows where mdat's payload starts.
         var payloadAt = 0
         for (pass in 0 until 2) {
-            val aux = if (info == Info.SAIO) cat(ivs) else ByteArray(0)
+            val aux = if (info == Info.SAIO && ivSize > 0) cat(ivs) else ByteArray(0)
             val auxAt = payloadAt
             val samplesAt = payloadAt + aux.size
             fun build(clear: Boolean): ByteArray {
@@ -70,7 +73,9 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         auxAt: Int,
     ): ByteArray {
         val n = sizes.size
-        val tenc = fullBox("tenc", bytes(0, 0, 1, 8) + ByteArray(16) { 0xab.toByte() })
+        val tencBody = bytes(0, 0, 1, ivSize) + ByteArray(16) { 0xab.toByte() } +
+            if (ivSize == 0) bytes(8) + ByteArray(8) { it.toByte() } else ByteArray(0)
+        val tenc = fullBox("tenc", tencBody)
         val sinf = box(
             if (clear) "free" else "sinf",
             box("frma", ascii("hvc1")) + fullBox("schm", ascii("cenc") + u32(0x10000)) + box("schi", tenc),
@@ -88,7 +93,7 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
                 val body = ByteArrayOutputStream()
                 body.write(u32(n))
                 for (k in 0 until n) {
-                    body.write(ivs[k])
+                    if (ivSize > 0) body.write(ivs[k])
                     if (info == Info.SENC_SUBSAMPLES) {
                         body.write(u16(subs[k].size))
                         for ((c, e) in subs[k]) body.write(u16(c) + u32(e))
@@ -96,8 +101,12 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
                 }
                 fullBox(if (clear) "free" else "senc", flags = if (info == Info.SENC_SUBSAMPLES) 2 else 0, body = body.toByteArray())
             }
-            Info.SAIO -> fullBox(if (clear) "free" else "saiz", bytes(8) + u32(n)) +
-                fullBox(if (clear) "free" else "saio", u32(1) + u32(auxAt))
+            Info.SAIO -> {
+                val saizBody = if (ivSize > 0) bytes(8) + u32(n)
+                    else bytes(0) + u32(n) + ByteArray(n)
+                fullBox(if (clear) "free" else "saiz", saizBody) +
+                    fullBox(if (clear) "free" else "saio", u32(1) + u32(auxAt))
+            }
         }
         val stbl = box("stbl", stsd + stsz + stsc + stco + protection)
         val trak = box("trak", box("mdia", box("minf", stbl)))
@@ -164,6 +173,81 @@ class CencTest {
         assertThrows(CencException::class.java) {
             Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
+    }
+
+    @Test
+    fun rejectsOversizedSencSampleCountForConstantIvBeforeAllocating() {
+        val sample = TestFile(Info.SENC, ivSize = 0)
+        val malformed = sample.file.copyOf()
+        val marker = "senc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("senc box not found")
+        val declaredSamples = 1_000_000
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 8 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsSaizSampleCountMismatch() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saiz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saiz box not found")
+        val declaredSamples = 13
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 9 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsTruncatedSaizEntriesInsteadOfFallingBackToIvSize() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saiz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saiz box not found")
+        // Turn the valid default-size field into zero without adding the required per-sample byte table.
+        malformed[boxTypeAt + 8] = 0
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun constantIvWithZeroAuxBytesDoesNotFetchAnEmptyRange() {
+        val sample = TestFile(Info.SAIO, ivSize = 0)
+        var emptyRanges = 0
+        val fetch = Fetch { offset, length ->
+            if (length == 0L) emptyRanges++
+            sample.file.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        val layout = Layout.open(sample.file.size.toLong(), sample.key, fetch)
+        assertEquals(0, emptyRanges)
+        val output = sample.file.copyOf()
+        layout.decrypt(output, 0)
+        assertArrayEquals(sample.clear, output)
     }
 
     @Test
