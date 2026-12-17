@@ -14,7 +14,7 @@ class FeedTest {
     fun cancelledInitialRefreshRestoresRetryableEmptyState() = runBlocking {
         val feed = Feed(
             scope = this,
-            fetch = { _: String -> awaitCancellation<FeedPage>() },
+            fetch = { _: String -> awaitCancellation() },
         )
         val refresh = launch { feed.refresh(merging = false) }
         yield()
