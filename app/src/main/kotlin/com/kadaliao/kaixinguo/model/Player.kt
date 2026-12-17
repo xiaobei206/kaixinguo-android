@@ -270,7 +270,7 @@ class Player internal constructor(
     private var gen = 0 // tells this start from later ones
     private var pending = false // waits for the series to load
     private var episodeID = "" // the episode the video plays
-    private val futures = HashMap<String, Future>()
+    private val futures = LinkedHashMap<String, Future>()
     private var prefetchJob: Job? = null
     private data class PreparedTransition(
         val seriesID: String,
@@ -474,7 +474,12 @@ class Player internal constructor(
         f.result = app.scope.async {
             attempt { app.catalog.resolvePlayback(id) }.also { f.outcome = it }
         }
+        futures.remove(id)
         futures[id] = f
+        while (futures.size > 64) {
+            val oldest = futures.keys.firstOrNull { it != id && it != episodeID } ?: break
+            futures.remove(oldest)
+        }
         return f
     }
 
@@ -1066,6 +1071,31 @@ class Player internal constructor(
         transitionStatus = statusText
     }
 
+    /**
+     * A successful anonymous-device reset invalidates in-flight resolution and all stream
+     * prewarm/back-cache namespaces tracked by this Player. The active player may finish
+     * its current read, but subsequent reads fall back to the network and new resolution
+     * cannot accidentally reuse an old Future result.
+     */
+    fun invalidatePlaybackCache() {
+        clearTransitionState("匿名设备已更换，播放缓存已清理")
+        prefetchJob?.cancel()
+        prefetchJob = null
+        futures.clear()
+        val uris = buildSet {
+            prefetchedStreams.values.forEach { add(it.uri) }
+            playedStreamUris.values.forEach { add(it) }
+            activeStreamUri?.let(::add)
+        }
+        uris.forEach(streams::releaseMemory)
+        prefetchedStreams.clear()
+        playedStreamUris.clear()
+        activeStreamUri = null
+        activeStreamEpisodeId = null
+        prewarmEpisodes = emptyList()
+        prewarmStatus = "匿名设备已更换，等待重新预热"
+    }
+
     private fun transitionStillValid(sp: SeriesPage, currentNumber: Int, currentGen: Int, mode: EpisodeTransitionMode): Boolean =
         gen == currentGen && seriesID == sp.id && number == currentNumber &&
             state == PlayerState.Playing && !paused && isPresented && sleep != Sleep.EndOfEpisode &&
@@ -1359,10 +1389,8 @@ class Player internal constructor(
         loadDanmaku(nextSp.id, target.episodeId)
         state = if (video.status == TimeControl.PLAYING) PlayerState.Playing else PlayerState.Buffering
         transitionStatus = "已切入第 " + target.episodeNumber + " 集"
-        if (futures.size > 64) {
-            val keep = setOf(target.episodeId)
-            futures.keys.filterNot { it in keep }.take(futures.size - 32).forEach { futures.remove(it) }
-        }
+        paused = video.status == TimeControl.PAUSED
+        tick(video.status == TimeControl.PLAYING)
         prefetch(nextSp)
         startTransitionWatcher(nextSp)
     }
