@@ -12,8 +12,12 @@ class StandbyTransitionPolicyTest {
     fun firstFramePrerenderNeverStartsMutedStandbyPlayback() {
         val plan = standbyWarmupPlan(prerenderFirstFrame = true)
         assertFalse(plan.playWhenReady)
+        assertTrue(plan.attachSurface)
         assertTrue(plan.observeFirstFrame)
-        assertFalse(standbyWarmupPlan(prerenderFirstFrame = false).observeFirstFrame)
+        val disabled = standbyWarmupPlan(prerenderFirstFrame = false)
+        assertFalse(disabled.attachSurface)
+        assertFalse(disabled.observeFirstFrame)
+        assertFalse(disabled.playWhenReady)
     }
 
     @Test
