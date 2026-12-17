@@ -119,6 +119,20 @@ class AppModel(
     /** The episode the last launch left the player on, until the launch's first window reopens it. */
     private var lastPlayer by mutableStateOf(lastSession.player)
 
+    // This delegate must exist before init calls loadHomeCache().
+    private val homeCache by lazy {
+        JSONFile<List<Card>>(
+            homeCacheFile,
+            encode = { cards ->
+                JSONArray().apply { cards.take(48).forEach { put(it.toJson()) } }.toString()
+            },
+            decode = { text ->
+                val a = JSONArray(text)
+                (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(Card::fromJson) }
+            },
+        )
+    }
+
     init {
         streams.configure(playbackLab.config)
         player.video.configureTransitionEngine(playbackLab.config.transitionMode)
@@ -325,19 +339,6 @@ class AppModel(
 
     /** The first page of recommendations, so the next launch shows them at once. */
     internal val homeCacheFile: File get() = File(cacheDir, "home.json")
-    private val homeCache by lazy {
-        JSONFile<List<Card>>(
-            homeCacheFile,
-            encode = { cards ->
-                JSONArray().apply { cards.take(48).forEach { put(it.toJson()) } }.toString()
-            },
-            decode = { text ->
-                val a = JSONArray(text)
-                (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(Card::fromJson) }
-            },
-        )
-    }
-
     internal fun loadHomeCache(): List<Card> = homeCache.load().orEmpty()
 
     /** Synchronous flush is reserved for lifecycle/session persistence callers. */
