@@ -44,7 +44,6 @@ class PlaybackCacheEvictionTest {
         assertEquals(listOf("broken", "removable"), attempted)
         assertEquals(3L, remaining)
     }
-}
 
     @Test
     fun bitRangeAccountingCountsOnlyPreviouslyValidBytesAcrossHoles() {
@@ -71,3 +70,4 @@ class PlaybackCacheEvictionTest {
         assertEquals(30L, ramTrimTargetBytes(ComponentCallbacks2.TRIM_MEMORY_MODERATE, allocated))
         assertEquals(0L, ramTrimTargetBytes(ComponentCallbacks2.TRIM_MEMORY_COMPLETE, allocated))
     }
+}
