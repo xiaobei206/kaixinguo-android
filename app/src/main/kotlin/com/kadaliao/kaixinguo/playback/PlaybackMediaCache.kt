@@ -46,7 +46,7 @@ private val transientMediaQueryParameters = setOf(
     "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
 )
 
-private fun canonicalMediaCacheKey(raw: String): String = runCatching {
+internal fun canonicalMediaCacheKey(raw: String): String = runCatching {
     val uri = Uri.parse(raw)
     val names = uri.queryParameterNames
     if (names.none { it.lowercase() in transientMediaQueryParameters }) {
@@ -96,7 +96,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val memoryLock = Any()
     private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
     private val priorityBuckets = Array(5) { LinkedHashSet<ChunkKey>() }
-    private val chunksPerUri = HashMap<String, Int>()
+    private val chunkKeysByUri = HashMap<String, HashSet<ChunkKey>>()
     private val activeBands = HashMap<String, Long>()
     private var memoryAllocatedBytes = 0L
     private var memoryCachedBytes = 0L
@@ -338,6 +338,23 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         return copied
     }
 
+    /** Counts valid bytes without allocating a temporary BitSet for each network write. */
+    private fun countSetBits(valid: BitSet, from: Int, to: Int): Int {
+        if (from >= to) return 0
+        val firstSet = valid.nextSetBit(from)
+        if (firstSet < 0 || firstSet >= to) return 0
+        if (firstSet == from && valid.nextClearBit(from) >= to) return to - from
+        var count = 0
+        var bit = firstSet
+        while (bit >= 0 && bit < to) {
+            val runEnd = minOf(valid.nextClearBit(bit), to)
+            count += runEnd - bit
+            if (runEnd >= to) break
+            bit = valid.nextSetBit(runEnd)
+        }
+        return count
+    }
+
     /** Stores original encrypted bytes at the exact source offsets; returns bytes retained. */
     fun storeMemory(uri: String, position: Long, source: ByteArray, offset: Int, length: Int, priority: Int): Int {
         if (length <= 0 || position < 0) return 0
@@ -350,7 +367,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val chunk = getOrCreateChunkLocked(key, priority) ?: break
                 val inChunk = (at % RAM_CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, RAM_CHUNK_BYTES - inChunk)
-                val oldValid = chunk.valid.get(inChunk, inChunk + count).cardinality()
+                val oldValid = countSetBits(chunk.valid, inChunk, inChunk + count)
                 System.arraycopy(source, offset + copied, chunk.bytes, inChunk, count)
                 chunk.valid.set(inChunk, inChunk + count)
                 val added = count - oldValid
@@ -382,7 +399,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val created = RamChunk(requestedPriority)
         chunks[key] = created
         priorityBuckets[requestedPriority].add(key)
-        chunksPerUri[key.uri] = (chunksPerUri[key.uri] ?: 0) + 1
+        chunkKeysByUri.getOrPut(key.uri) { HashSet() }.add(key)
         memoryAllocatedBytes += created.allocatedBytes
         return created
     }
@@ -407,8 +424,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             if (activeBands[uri] == band) return
             activeBands[uri] = band
-            for ((key, chunk) in chunks) {
-                if (key.uri != uri) continue
+            val keys = chunkKeysByUri[uri] ?: return
+            for (key in keys) {
+                val chunk = chunks[key] ?: continue
                 val chunkStart = key.index * RAM_CHUNK_BYTES
                 val nextPriority = if (chunkStart + RAM_CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
                 if (nextPriority != chunk.priority) moveChunkPriorityLocked(key, chunk, nextPriority)
@@ -419,8 +437,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     /** Older episodes become the first eviction candidates while the current stream stays hot. */
     fun demoteMemory(uri: String) {
         synchronized(memoryLock) {
-            chunks.forEach { (key, chunk) ->
-                if (key.uri == uri && chunk.priority != 1) moveChunkPriorityLocked(key, chunk, 1)
+            val keys = chunkKeysByUri[uri] ?: return
+            for (key in keys) {
+                val chunk = chunks[key] ?: continue
+                if (chunk.priority != 1) moveChunkPriorityLocked(key, chunk, 1)
             }
         }
     }
@@ -432,7 +452,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun releaseMemory(uri: String) {
         synchronized(memoryLock) {
-            val keys = chunks.keys.filter { it.uri == uri }
+            val keys = chunkKeysByUri[uri]?.toList().orEmpty()
             keys.forEach(::removeChunkLocked)
             activeBands.remove(uri)
         }
@@ -441,8 +461,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private fun removeChunkLocked(key: ChunkKey) {
         val removed = chunks.remove(key) ?: return
         priorityBuckets[removed.priority.coerceIn(1, 4)].remove(key)
-        val count = (chunksPerUri[key.uri] ?: 1) - 1
-        if (count <= 0) chunksPerUri.remove(key.uri) else chunksPerUri[key.uri] = count
+        chunkKeysByUri[key.uri]?.let { keys ->
+            keys.remove(key)
+            if (keys.isEmpty()) chunkKeysByUri.remove(key.uri)
+        }
         memoryAllocatedBytes = (memoryAllocatedBytes - removed.allocatedBytes).coerceAtLeast(0L)
         memoryCachedBytes = (memoryCachedBytes - removed.validBytes).coerceAtLeast(0L)
     }
@@ -476,7 +498,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 effectiveMemoryBudgetLocked(),
                 memoryAllocatedBytes,
                 memoryCachedBytes,
-                chunksPerUri.size.toLong(),
+                chunkKeysByUri.size.toLong(),
             )
         }
         val initialized = diskCacheDelegate.isInitialized()
@@ -507,10 +529,20 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         )
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
-        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        val trimFraction = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> return
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 2
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE -> 4
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0
+            else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0 else return
+        }
         synchronized(memoryLock) {
-            val target = if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else memoryAllocatedBytes / 2
+            val target = if (trimFraction == 0) 0L else memoryAllocatedBytes / trimFraction
             trimMemoryLocked(target)
         }
     }
