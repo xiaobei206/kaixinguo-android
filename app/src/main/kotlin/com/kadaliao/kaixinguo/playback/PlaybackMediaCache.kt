@@ -518,7 +518,11 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             )
         }
         val initialized = diskCacheDelegate.isInitialized()
-        val diskUsed = if (initialized) evictor.cachedBytes else 0L
+        val diskUsed = if (initialized) {
+            runCatching { diskCacheDelegate.value.cacheSpace }.getOrElse { evictor.cachedBytes }
+        } else {
+            0L
+        }
         val status = when {
             diskError.isNotBlank() -> "缓存异常：已旁路闪存，继续网络读取"
             config.diskLimitMiB <= 0 -> "磁盘容量为 0，闪存缓存停用"
