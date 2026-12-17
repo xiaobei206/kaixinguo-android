@@ -33,19 +33,34 @@ class StreamRegistry(
         register(sources, key, UUID.randomUUID().toString())
 
     override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+        require(sources.isNotEmpty()) { "没有可用的视频地址" }
+        val canonicalSources = sources.map(::canonicalMediaCacheKey)
+        val keyFingerprint = key?.let { bytes ->
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        } ?: "clear"
+        // A cacheId identifies the episode/quality, not the actual encrypted bytes by itself.
+        // Include canonical source identity and the key fingerprint to prevent cross-key RAM reads.
+        val identity = "$cacheId|${canonicalSources.joinToString("\u0000")}|$keyFingerprint"
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(cacheId.toByteArray(Charsets.UTF_8))
+            .digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
             val current = streams[uri]
-            if (current == null || !current.canReuse(sources, key)) {
-                // This URI is the RAM-cache key. Never let bytes from the prior source/key
-                // masquerade as data for a replacement stream; disk entries remain URL-keyed.
+            if (current != null && current.canReuseCanonical(canonicalSources, key)) {
+                current.updateSources(sources)
+            } else {
                 if (current != null) mediaCache.releaseMemory(uri)
-                streams[uri] = StreamSource(sources.toList(), key?.copyOf(), http, mediaCache, uri)
+                streams[uri] = StreamSource(
+                    initialSources = sources.toList(),
+                    canonicalSources = canonicalSources,
+                    key = key?.copyOf(),
+                    http = http,
+                    mediaCache = mediaCache,
+                    cacheKey = uri,
+                )
             }
-            // Drop old source metadata, but keep LRU-managed bytes so this stable cache namespace can be reused.
             while (streams.size > 64) {
                 val oldest = streams.keys.first()
                 streams.remove(oldest)
@@ -80,7 +95,8 @@ class StreamRegistry(
 
 /** One episode's raw bytes and CENC layout, keyed by its local playback URI in RAM. */
 class StreamSource(
-    val sources: List<String>,
+    initialSources: List<String>,
+    private val canonicalSources: List<String>,
     private val key: ByteArray?,
     private val http: DataSource.Factory,
     private val mediaCache: PlaybackMediaCache,
@@ -88,14 +104,29 @@ class StreamSource(
 ) {
     class File(val size: Long?, val layout: Layout?)
 
+    @Volatile
+    var sources: List<String> = initialSources.toList()
+        private set
+
     @Synchronized
-    fun canReuse(nextSources: List<String>, nextKey: ByteArray?): Boolean {
-        if (sources != nextSources) return false
+    fun canReuseCanonical(nextCanonical: List<String>, nextKey: ByteArray?): Boolean {
+        if (canonicalSources != nextCanonical) return false
         return when {
             key == null -> nextKey == null
             nextKey == null -> false
             else -> key.contentEquals(nextKey)
         }
+    }
+
+    /** Kept for direct callers/tests; signed URL rotation is compared canonically. */
+    fun canReuse(nextSources: List<String>, nextKey: ByteArray?): Boolean =
+        canReuseCanonical(nextSources.map(::canonicalMediaCacheKey), nextKey)
+
+    @Synchronized
+    fun updateSources(nextSources: List<String>) {
+        if (nextSources.isEmpty()) return
+        sources = nextSources.toList()
+        good = good.coerceIn(0, sources.lastIndex)
     }
 
     @Volatile var good = 0
@@ -112,7 +143,8 @@ class StreamSource(
     fun prepare(): File {
         file?.let { return it }
         var last = IOException("没有视频地址")
-        for ((i, source) in sources.withIndex()) {
+        val sourceList = sources
+        for ((i, source) in sourceList.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
                 val fetch = Fetch { off, n ->
@@ -155,13 +187,15 @@ class StreamSource(
         // turning an otherwise playable stream into a hard failure.
         val count = (fileInfo.size?.let { minOf(it, allowance) } ?: allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
-        val source = sources[good.coerceIn(0, sources.lastIndex)]
+        val sourceList = sources
+        if (sourceList.isEmpty()) return 0L
+        val source = sourceList[good.coerceIn(0, sourceList.lastIndex)]
         val diskHasAll = diskUsable && mediaCache.isRangeFullyCachedOnDisk(source, 0L, count)
         val ramHasAll = !storeInRam || mediaCache.isRangeFullyCachedInMemory(cacheKey, 0L, count)
         if (diskHasAll && ramHasAll) return 0L
         if (!diskUsable && mediaCache.isRangeFullyCachedInMemory(cacheKey, 0L, count)) return 0L
 
-        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+        val ds = http.createDataSource()
         var total = 0L
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(0).setLength(count).build())
@@ -186,7 +220,9 @@ class StreamSource(
     }
 
     private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long?> {
-        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+        if (count <= 0L) return ByteArray(0) to null
+        if (offset < 0L) throw IOException("无效的视频字节偏移")
+        val ds = http.createDataSource()
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
             // Content-Length on a ranged response is often only the requested segment length.
