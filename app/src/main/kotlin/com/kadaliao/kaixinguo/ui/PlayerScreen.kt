@@ -1066,7 +1066,7 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, sear
             IconButton(onClick = player::leave) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBackIos, contentDescription = "退出播放", tint = Color.White)
             }
-            Column(Modifier.weight(1f).padding(end = if (showFullscreenClock) 236.dp else 0.dp)) {
+            Column(Modifier.weight(1f).padding(end = if (showFullscreenClock) 8.dp else 0.dp)) {
                 Text("第 ${player.number} 集", color = Color.White, style = MaterialTheme.typography.titleMedium.merge(shadowed), fontWeight = FontWeight.SemiBold)
                 player.page?.series?.title?.let {
                     Text(it, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall.merge(shadowed), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1158,10 +1158,10 @@ private fun ClockBatteryPill() {
             context,
             receiver,
             IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-            ContextCompat.RECEIVER_EXPORTED,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         updateBattery(sticky)
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     Row(
@@ -1725,14 +1725,14 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
     val video = LocalVideo.current
     val diagnostics = com.kadaliao.kaixinguo.playback.PlaybackDiagnostics
     var snapshot by remember { mutableStateOf(diagnostics.snapshot()) }
-    var cacheStats by remember(player.number) { mutableStateOf(model.playbackLabStats()) }
-    var bufferSeconds by remember(player.number) { mutableFloatStateOf(0f) }
-    val graphHistory = remember(player.number) {
+    var cacheStats by remember(player.seriesID, player.number) { mutableStateOf(model.playbackLabStats()) }
+    var bufferSeconds by remember(player.seriesID, player.number) { mutableFloatStateOf(0f) }
+    val graphHistory = remember(player.seriesID, player.number) {
         mutableStateOf(List(STATS_SAMPLE_COUNT) { PlaybackStatsSample() })
     }
-    val sweepPosition = remember(player.number) { mutableFloatStateOf(0f) }
+    val sweepPosition = remember(player.seriesID, player.number) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(player.number) {
+    LaunchedEffect(player.seriesID, player.number) {
         var sampleIndex = 0
         var smoothedGraphSpeedBps = 0.0
         while (true) {
@@ -1879,12 +1879,14 @@ private fun StatsGraphRow(
     kind: StatsGraphKind,
     sweepPosition: () -> Float,
 ) {
+    val reusablePath = remember { androidx.compose.ui.graphics.Path() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = 0.83f), fontSize = 9.sp, modifier = Modifier.width(112.dp), maxLines = 1)
         Canvas(
             Modifier.weight(1f).height(14.dp)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(1.dp))
         ) {
+            reusablePath.reset()
             drawRect(Color(0xFF181818))
             drawLine(
                 Color(0xFF343434),
@@ -1933,17 +1935,16 @@ private fun StatsGraphRow(
                         val dx = p2.x - p1.x
                         val control1Y = (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, size.height)
                         val control2Y = (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, size.height)
-                        val curve = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(p1.x, p1.y)
-                            cubicTo(
-                                p1.x + dx / 3f, control1Y,
-                                p2.x - dx / 3f, control2Y,
-                                p2.x, p2.y,
-                            )
-                        }
+                        reusablePath.reset()
+                        reusablePath.moveTo(p1.x, p1.y)
+                        reusablePath.cubicTo(
+                            p1.x + dx / 3f, control1Y,
+                            p2.x - dx / 3f, control2Y,
+                            p2.x, p2.y,
+                        )
                         val intensity = ((ratios[index] + ratios[index + 1]) / 2f).coerceIn(0f, 1f)
                         drawPath(
-                            curve,
+                            reusablePath,
                             speedBlue.copy(alpha = 0.08f + intensity * 0.12f),
                             style = Stroke(
                                 width = (2.6f + intensity * 1.0f).dp.toPx(),
@@ -1952,7 +1953,7 @@ private fun StatsGraphRow(
                             ),
                         )
                         drawPath(
-                            curve,
+                            reusablePath,
                             speedBlue.copy(alpha = 0.32f + intensity * 0.68f),
                             style = Stroke(
                                 width = (1.15f + intensity * 0.45f).dp.toPx(),
@@ -1997,14 +1998,13 @@ private fun StatsGraphRow(
                         val y1 = size.height - previous / maxSeconds * size.height
                         val y2 = size.height - current / maxSeconds * size.height
                         val color = bufferHealthColor(maxOf(previous, current))
-                        val area = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(x1, size.height)
-                            lineTo(x1, y1)
-                            lineTo(x2, y2)
-                            lineTo(x2, size.height)
-                            close()
-                        }
-                        drawPath(area, color.copy(alpha = 0.16f))
+                        reusablePath.reset()
+                        reusablePath.moveTo(x1, size.height)
+                        reusablePath.lineTo(x1, y1)
+                        reusablePath.lineTo(x2, y2)
+                        reusablePath.lineTo(x2, size.height)
+                        reusablePath.close()
+                        drawPath(reusablePath, color.copy(alpha = 0.16f))
                         drawLine(color, Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.7.dp.toPx())
                     }
                 }
