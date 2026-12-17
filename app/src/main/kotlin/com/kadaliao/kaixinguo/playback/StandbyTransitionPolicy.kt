@@ -9,11 +9,16 @@ import androidx.media3.common.Format
  */
 internal data class StandbyWarmupPlan(
     val playWhenReady: Boolean,
+    val attachSurface: Boolean,
     val observeFirstFrame: Boolean,
 )
 
 internal fun standbyWarmupPlan(prerenderFirstFrame: Boolean): StandbyWarmupPlan =
-    StandbyWarmupPlan(playWhenReady = false, observeFirstFrame = prerenderFirstFrame)
+    StandbyWarmupPlan(
+        playWhenReady = false,
+        attachSurface = prerenderFirstFrame,
+        observeFirstFrame = prerenderFirstFrame,
+    )
 
 /** Decoder / input formats observed while this slot was inactive, retained across media handoff. */
 internal class SlotPlaybackMetadata {
