@@ -291,7 +291,7 @@ class TvDiscovery(context: Context) {
         val timeoutTask = Runnable {
             if (!completed.compareAndSet(false, true)) return@Runnable
             synchronized(resolveLock) {
-                if (resolveTimeoutTask === this) resolveTimeoutTask = null
+                resolveTimeoutTask = null
             }
             Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
             finishAndPump(sourceKey, runGen)
