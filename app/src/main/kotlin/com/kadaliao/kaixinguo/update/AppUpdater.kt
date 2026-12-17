@@ -37,6 +37,7 @@ object AppUpdater {
     private const val APK_MIRROR_BASE = "https://h.henhei.win/"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
+    private const val MAX_APK_BYTES = 200L * 1024L * 1024L
     private const val INSTALL_STATUS_PREFS = "update_install_status"
     private const val TAG = "KaixinguoUpdater"
     private val safeApkNamePattern = Regex("""^kaixinguo-android-v[0-9]+(?:\.[0-9]+){2}-(?:arm64-v8a|armeabi-v7a|x86_64|universal)\.apk$""")
@@ -228,6 +229,7 @@ object AppUpdater {
                     connection.connect()
                     if (connection.responseCode !in 200..299) error("下载失败：HTTP ${connection.responseCode}")
                     val total = connection.contentLengthLong
+                    check(total <= MAX_APK_BYTES) { "安装包体积异常（超过 200 MiB）" }
                     var received = 0L
                     connection.inputStream.use { input ->
                         partial.outputStream().buffered().use { output ->
@@ -236,6 +238,9 @@ object AppUpdater {
                                 coroutineContext.ensureActive()
                                 val count = input.read(buffer)
                                 if (count < 0) break
+                                if (count.toLong() > MAX_APK_BYTES - received) {
+                                    error("安装包下载体积超过上限，已中止")
+                                }
                                 output.write(buffer, 0, count)
                                 received += count
                                 if (total > 0) onProgress(((received * 100) / total).toInt().coerceIn(0, 100))
