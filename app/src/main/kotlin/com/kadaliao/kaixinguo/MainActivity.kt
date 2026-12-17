@@ -466,12 +466,25 @@ class MainActivity : ComponentActivity() {
             }
     }
 
+    private fun abandonInstallSessionForFallback() {
+        val sessionId = when (val current = updateState) {
+            is UpdateUiState.AwaitingConfirmation -> current.sessionId
+            is UpdateUiState.Installing -> current.sessionId
+            else -> null
+        }
+        sessionId?.let { AppUpdater.abandonInstallSession(this, it) }
+        if (updateState is UpdateUiState.AwaitingConfirmation || updateState is UpdateUiState.Installing) {
+            updateState = null
+        }
+    }
+
     /**
      * Opens the verified cached APK with Android's regular package installer.
      * This is a separate OEM-compatible path for devices that abort PackageInstaller sessions.
      */
     private fun openSystemInstallerFallback(info: UpdateInfo) {
         if (updateJob?.isActive == true) return
+        abandonInstallSessionForFallback()
         updateJob = lifecycleScope.launch {
             val thisJob = coroutineContext[Job]
             try {
@@ -525,6 +538,8 @@ class MainActivity : ComponentActivity() {
 
     /** Opens the official versioned APK link externally, bypassing this app's installer session flow. */
     private fun openBrowserDownload(info: UpdateInfo) {
+        if (updateJob?.isActive == true) return
+        abandonInstallSessionForFallback()
         val url = AppUpdater.browserDownloadUrl(info)
         try {
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -657,8 +672,13 @@ class MainActivity : ComponentActivity() {
         val id = uri.pathSegments.firstOrNull()
         if (uri.host == "play") {
             if (id == null) return
-            val n = uri.getQueryParameter("episode")?.toIntOrNull()
-            if (n != null) model.player.play(id, n) else model.playSeason(id)
+            val episodeParameter = uri.getQueryParameter("episode")
+            if (episodeParameter == null) {
+                model.playSeason(id)
+            } else {
+                val n = episodeParameter.toIntOrNull()?.takeIf { it >= 1 } ?: return
+                model.player.play(id, n)
+            }
             return
         }
         // The other links show a page, which the player would cover.
