@@ -288,8 +288,8 @@ class TvDiscovery(context: Context) {
     private fun resolveNext(serviceInfo: NsdServiceInfo, runGen: Long) {
         val sourceKey = serviceKey(serviceInfo)
         val completed = java.util.concurrent.atomic.AtomicBoolean(false)
-        lateinit var timeoutTask: Runnable
-        timeoutTask = Runnable {
+        var timeoutTask: Runnable? = null
+        val task = Runnable {
             if (!completed.compareAndSet(false, true)) return@Runnable
             synchronized(resolveLock) {
                 if (resolveTimeoutTask === timeoutTask) resolveTimeoutTask = null
@@ -297,17 +297,18 @@ class TvDiscovery(context: Context) {
             Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
             finishAndPump(sourceKey, runGen)
         }
+        timeoutTask = task
         synchronized(resolveLock) {
             if (generation != runGen || activeResolveName != sourceKey) return
             resolveTimeoutTask?.let(mainHandler::removeCallbacks)
-            resolveTimeoutTask = timeoutTask
+            resolveTimeoutTask = task
         }
-        mainHandler.postDelayed(timeoutTask, 4_000L)
+        mainHandler.postDelayed(task, 4_000L)
 
         fun completeResolution() {
-            mainHandler.removeCallbacks(timeoutTask)
+            mainHandler.removeCallbacks(task)
             synchronized(resolveLock) {
-                if (resolveTimeoutTask === timeoutTask) resolveTimeoutTask = null
+                if (resolveTimeoutTask === task) resolveTimeoutTask = null
             }
         }
 
