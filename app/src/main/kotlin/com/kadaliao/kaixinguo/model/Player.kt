@@ -1079,6 +1079,7 @@ class Player internal constructor(
      */
     fun invalidatePlaybackCache() {
         clearTransitionState("匿名设备已更换，播放缓存已清理")
+        gen++ // Prevent any in-flight old-identity resolution from starting playback after reset.
         prefetchJob?.cancel()
         prefetchJob = null
         futures.clear()
