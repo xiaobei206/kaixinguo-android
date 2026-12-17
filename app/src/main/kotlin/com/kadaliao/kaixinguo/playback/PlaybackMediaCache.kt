@@ -216,11 +216,14 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     /** OFF bypasses cache; ON_DEMAND bypasses it until a network failure; ACTIVE reads and writes. */
-    fun wrap(upstream: DataSource.Factory): DataSource.Factory {
+    fun wrap(
+        upstream: DataSource.Factory,
+        diagnosticsEnabled: Boolean = true,
+    ): DataSource.Factory {
         val measuredUpstream = object : DataSource.Factory {
             override fun createDataSource(): DataSource = upstream.createDataSource().apply {
                 addTransferListener(networkTransferListener)
-                addTransferListener(PlaybackDiagnostics)
+                if (diagnosticsEnabled) addTransferListener(PlaybackDiagnostics)
             }
         }
         return object : DataSource.Factory {
