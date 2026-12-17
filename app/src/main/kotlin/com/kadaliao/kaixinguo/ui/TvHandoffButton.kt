@@ -175,7 +175,7 @@ fun TvHandoffButton(
                                                     val response = TvHandoffClient.send(device, payload)
                                                     if (response.accepted) {
                                                         TvHandoffResultRecord.save(
-                                                            context, device.displayName, payload,
+                                                            application, device.displayName, payload,
                                                             success = true, outcomeUnknown = false,
                                                             message = response.message.ifBlank { "目标设备已确认接收接力请求" },
                                                         )
@@ -186,14 +186,14 @@ fun TvHandoffButton(
                                                         val title = model.history.get(payload.seriesId)?.title.orEmpty()
                                                         val item = title.ifBlank { "第 ${payload.episode} 集" }
                                                         Toast.makeText(
-                                                            context,
+                                                            application,
                                                             "接力成功：${device.displayName} 已接受播放任务（$item）",
                                                             Toast.LENGTH_LONG,
                                                         ).show()
                                                         dismissDialog()
                                                     } else {
                                                         TvHandoffResultRecord.save(
-                                                            context, device.displayName, payload,
+                                                            application, device.displayName, payload,
                                                             success = false, outcomeUnknown = false,
                                                             message = response.message,
                                                         )
@@ -203,7 +203,7 @@ fun TvHandoffButton(
                                                 } catch (e: TvHandoffException) {
                                                     val message = e.message ?: "交接失败"
                                                     TvHandoffResultRecord.save(
-                                                        context, device.displayName, payload,
+                                                        application, device.displayName, payload,
                                                         success = false, outcomeUnknown = e.outcomeUnknown,
                                                         message = message,
                                                     )
@@ -212,7 +212,7 @@ fun TvHandoffButton(
                                                 } catch (e: Exception) {
                                                     val message = e.message ?: "交接失败"
                                                     TvHandoffResultRecord.save(
-                                                        context, device.displayName, payload,
+                                                        application, device.displayName, payload,
                                                         success = false, outcomeUnknown = false,
                                                         message = message,
                                                     )

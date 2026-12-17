@@ -165,16 +165,15 @@ class ExoVideo(
                     return
                 }
                 val prepared = standbyItemMeta ?: return
-                if (player.currentMediaItem?.mediaId != prepared.episodeId) return
-                // A paused first-frame buffer can report another rendered frame. Handle each
-                // episode only once and keep the rendered surface instead of seeking back to 0.
+                // Ignore incidental frame callbacks when prerender is disabled. In that mode
+                // this slot has no TextureView surface and its handoff must wait for foreground play.
+                if (!standbyPrerenderFirstFrame || player.currentMediaItem?.mediaId != prepared.episodeId) return
+                // Handle the first prerendered frame once, then pause without consuming playback time.
                 if (standbyFirstFrameEpisodeId == prepared.episodeId) return
                 standbyFirstFrameEpisodeId = prepared.episodeId
                 PlaybackDiagnostics.recordEvent("双核副播放器首帧已渲染：episode=" + prepared.episodeId)
-                if (standbyPrerenderFirstFrame) {
-                    standbyPrerenderFirstFrame = false
-                    player.pause()
-                }
+                standbyPrerenderFirstFrame = false
+                player.pause()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -255,11 +254,11 @@ class ExoVideo(
         val standbySlot = 1 - activeSlot
         val standby = ensureStandbyPlayer()
         slotMeta[standbySlot].clear()
-        shouldAttachStandbySurface = true
+        val warmup = standbyWarmupPlan(prerenderFirstFrame)
+        shouldAttachStandbySurface = warmup.attachSurface
         standbyItemMeta = item
         standbyReadyEpisodeId = null
         standbyFirstFrameEpisodeId = null
-        val warmup = standbyWarmupPlan(prerenderFirstFrame)
         standbyPrerenderFirstFrame = warmup.observeFirstFrame
         standby.setAudioAttributes(audioAttributes, false)
         standby.volume = 0f

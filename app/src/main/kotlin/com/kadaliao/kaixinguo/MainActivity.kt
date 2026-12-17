@@ -473,9 +473,6 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
         sessionId?.let { AppUpdater.abandonInstallSession(this, it) }
-        if (updateState is UpdateUiState.AwaitingConfirmation || updateState is UpdateUiState.Installing) {
-            updateState = null
-        }
     }
 
     /**

@@ -24,7 +24,13 @@ enum class Info {
  * samples were encrypted with the JDK's own CTR mode, so the test does not
  * check the decryptor against itself.
  */
-class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private val ivSize: Int = 8) {
+class TestFile(
+    info: Info,
+    moovLast: Boolean = false,
+    count: Int = 12,
+    private val ivSize: Int = 8,
+    private val multiEntrySaioWithSenc: Boolean = false,
+) {
     val key = ByteArray(16) { (it * 7 + 3).toByte() }
     var file = ByteArray(0) // encrypted
     var clear = ByteArray(0) // what decrypting it must give
@@ -48,7 +54,7 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private v
             val samplesAt = payloadAt + aux.size
             fun build(clear: Boolean): ByteArray {
                 val ftyp = box("ftyp", ascii("isom") + u32(0) + ascii("isomiso2"))
-                val moov = moov(clear, info, sizes, ivs, subs, samplesAt, auxAt)
+                val moov = moov(clear, info, sizes, ivs, subs, samplesAt, auxAt, multiEntrySaioWithSenc)
                 val mdat = box("mdat", aux + cat(if (clear) plain else encrypted))
                 return if (moovLast) ftyp + mdat + moov else ftyp + moov + mdat
             }
@@ -71,6 +77,7 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private v
         subs: List<List<Pair<Int, Int>>>,
         chunkAt: Int,
         auxAt: Int,
+        multiEntrySaioWithSenc: Boolean,
     ): ByteArray {
         val n = sizes.size
         val tencBody = bytes(0, 0, 1, ivSize) + ByteArray(16) { 0xab.toByte() } +
@@ -99,7 +106,20 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12, private v
                         for ((c, e) in subs[k]) body.write(u16(c) + u32(e))
                     }
                 }
-                fullBox(if (clear) "free" else "senc", flags = if (info == Info.SENC_SUBSAMPLES) 2 else 0, body = body.toByteArray())
+                val senc = fullBox(
+                    if (clear) "free" else "senc",
+                    flags = if (info == Info.SENC_SUBSAMPLES) 2 else 0,
+                    body = body.toByteArray(),
+                )
+                if (multiEntrySaioWithSenc) {
+                    // saio may contain per-chunk offsets even though senc already carries all IVs.
+                    // Prefer senc instead of rejecting an otherwise playable track.
+                    val saiz = fullBox(if (clear) "free" else "saiz", bytes(8) + u32(n))
+                    val saio = fullBox(if (clear) "free" else "saio", u32(2) + u32(auxAt) + u32(auxAt))
+                    senc + saiz + saio
+                } else {
+                    senc
+                }
             }
             Info.SAIO -> {
                 val saizBody = if (ivSize > 0) bytes(8) + u32(n)
@@ -191,6 +211,41 @@ class CencTest {
         val fetch = Fetch { offset, length ->
             malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
         }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun decryptsSencTrackEvenWhenMultiEntrySaioIsPresent() {
+        val sample = TestFile(Info.SENC, multiEntrySaioWithSenc = true)
+        val layout = Layout.open(sample.file.size.toLong(), sample.key, sample.fetch)
+        val output = sample.file.copyOf()
+
+        layout.decrypt(output, 0)
+
+        assertTrue(layout.isProtected)
+        assertArrayEquals(sample.clear, output)
+    }
+
+    @Test
+    fun rejectsMultiEntrySaioWhenSencIsAbsent() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saio".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saio box not found")
+        // Declare two entries but retain only the single offset from the auxiliary-only fixture.
+        val declaredEntries = 2
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 8 + index] =
+                (declaredEntries ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+
         assertThrows(CencException::class.java) {
             Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
