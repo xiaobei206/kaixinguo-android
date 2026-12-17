@@ -1,11 +1,10 @@
 package com.kadaliao.kaixinguo.model
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
-import kotlin.coroutines.cancellation.CancellationException
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,17 +13,16 @@ class FeedTest {
     @Test
     fun cancelledInitialRefreshRestoresRetryableEmptyState() = runBlocking {
         val feed = Feed(
-            scope = CoroutineScope(coroutineContext + Job()),
-            fetch = { _: String ->
-                throw CancellationException("test cancels first refresh")
-            },
+            scope = this,
+            fetch = { _: String -> awaitCancellation<FeedPage>() },
         )
+        val refresh = launch { feed.refresh(merging = false) }
+        yield()
 
-        try {
-            feed.refresh(merging = false)
-        } catch (_: CancellationException) {
-            // Expected: an initial refresh must not leave started=true with no cards.
-        }
+        assertTrue(feed.started)
+        assertTrue(feed.loading)
+
+        refresh.cancelAndJoin()
 
         assertFalse(feed.loading)
         assertFalse(feed.started)
