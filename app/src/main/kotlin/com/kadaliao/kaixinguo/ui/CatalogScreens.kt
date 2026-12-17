@@ -74,8 +74,10 @@ import com.kadaliao.kaixinguo.MainActivity
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReceiver
 import com.kadaliao.kaixinguo.cast.PhoneDiagnosticReport
 import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -256,6 +258,11 @@ fun MineScreen() {
     var resetInProgress by remember { mutableStateOf(false) }
     var inbox by remember { mutableStateOf(emptyList<PhoneDiagnosticReport>()) }
     val scope = rememberCoroutineScope()
+    fun refreshInbox() {
+        scope.launch {
+            inbox = withContext(Dispatchers.IO) { PhoneDiagnosticReceiver.readInbox(context) }
+        }
+    }
     val lastTvHandoff by remember(context) {
         TvHandoffResultRecord.observe(context)
     }.collectAsState()
@@ -312,8 +319,8 @@ fun MineScreen() {
                         text = { Text("诊断收件箱") },
                         onClick = {
                             menuExpanded = false
-                            inbox = activity?.diagnosticInboxReports().orEmpty()
                             inboxOpen = true
+                            refreshInbox()
                         },
                     )
                     DropdownMenuItem(
@@ -449,6 +456,7 @@ fun MineScreen() {
                                     resetInProgress = false
                                 }
                                 com.kadaliao.kaixinguo.model.SdkDiagnostics.recordManualReset(result.isSuccess)
+                                if (result.isSuccess) model.player.invalidatePlaybackCache()
                                 resetConfirmOpen = false
                                 android.widget.Toast.makeText(
                                     context,
@@ -491,13 +499,18 @@ fun MineScreen() {
                             )
                             TextButton(
                                 onClick = {
-                                    val cleared = PhoneDiagnosticReceiver.clearInbox(context)
-                                    inbox = PhoneDiagnosticReceiver.readInbox(context)
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        "已清空 $cleared 条诊断信息",
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
+                                    scope.launch {
+                                        val (cleared, remaining) = withContext(Dispatchers.IO) {
+                                            val count = PhoneDiagnosticReceiver.clearInbox(context)
+                                            count to PhoneDiagnosticReceiver.readInbox(context)
+                                        }
+                                        inbox = remaining
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "已清空 $cleared 条诊断信息",
+                                            android.widget.Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
                                 },
                             ) {
                                 Text("清空全部", color = MaterialTheme.colorScheme.error)
@@ -530,13 +543,18 @@ fun MineScreen() {
                                         }
                                         TextButton(
                                             onClick = {
-                                                val deleted = PhoneDiagnosticReceiver.deleteInboxReport(context, report.reportId)
-                                                inbox = PhoneDiagnosticReceiver.readInbox(context)
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    if (deleted) "已删除这条诊断信息" else "删除失败，记录可能已不存在",
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
+                                                scope.launch {
+                                                    val (deleted, remaining) = withContext(Dispatchers.IO) {
+                                                        val removed = PhoneDiagnosticReceiver.deleteInboxReport(context, report.reportId)
+                                                        removed to PhoneDiagnosticReceiver.readInbox(context)
+                                                    }
+                                                    inbox = remaining
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        if (deleted) "已删除这条诊断信息" else "删除失败，记录可能已不存在",
+                                                        android.widget.Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
                                             },
                                         ) {
                                             Text("删除", color = MaterialTheme.colorScheme.error)
