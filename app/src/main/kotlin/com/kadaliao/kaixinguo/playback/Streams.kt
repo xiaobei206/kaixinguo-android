@@ -19,6 +19,21 @@ import java.io.InterruptedIOException
 import java.util.UUID
 
 /**
+ * The same canonical source namespace and same key must map to one RAM namespace;
+ * different sources or different keys must not be able to read each other's ciphertext.
+ */
+internal fun streamCacheIdentityDigest(cacheId: String, canonicalSources: List<String>, key: ByteArray?): String {
+    val keyFingerprint = key?.let { bytes ->
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+    } ?: "clear"
+    val identity = "$cacheId|${canonicalSources.joinToString("\u0000")}|$keyFingerprint"
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest(identity.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
+/**
  * StreamRegistry keeps the episodes' files the player may read, by the URI
  * it plays each at. It keeps the last few: the one playing, and one the
  * player may still read.
@@ -35,16 +50,9 @@ class StreamRegistry(
     override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
         require(sources.isNotEmpty()) { "没有可用的视频地址" }
         val canonicalSources = sources.map(::canonicalMediaCacheKey)
-        val keyFingerprint = key?.let { bytes ->
-            java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-                .joinToString("") { "%02x".format(it) }
-        } ?: "clear"
         // A cacheId identifies the episode/quality, not the actual encrypted bytes by itself.
         // Include canonical source identity and the key fingerprint to prevent cross-key RAM reads.
-        val identity = "$cacheId|${canonicalSources.joinToString("\u0000")}|$keyFingerprint"
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(identity.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        val digest = streamCacheIdentityDigest(cacheId, canonicalSources, key)
         val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
             val current = streams[uri]
