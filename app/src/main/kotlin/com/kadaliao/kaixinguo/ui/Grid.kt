@@ -207,7 +207,8 @@ fun FeedGrid(
                 line("state") { FeedState(feed, empty, Modifier.fillMaxWidth().heightIn(min = 420.dp)) }
             } else {
                 items(feed.cards, key = { it.id }) { CardView(it) }
-                if (feed.error != null) {
+                val feedError = feed.error
+                if (feedError != null) {
                     line("more-error") {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 16.dp),
@@ -219,13 +220,13 @@ fun FeedGrid(
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             Text(
-                                friendlyFeedError(feed.error),
+                                friendlyFeedError(feedError),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CopyFeedDebugButton(feed, feed.error!!)
+                                CopyFeedDebugButton(feed, feedError)
                                 OutlinedButton(onClick = { feed.retry() }) { Text("重试") }
                             }
                         }

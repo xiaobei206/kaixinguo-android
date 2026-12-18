@@ -139,6 +139,24 @@ class TestFile(
 
 class CencTest {
     @Test
+    fun rejectsUnsignedStscChunkIndexInsteadOfTruncatingToInt() {
+        val fixture = TestFile(Info.SENC)
+        val malformed = fixture.file.copyOf()
+        val marker = "stsc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("stsc box not found")
+        val firstChunkOffset = boxTypeAt + 12
+        for (index in 0..3) malformed[firstChunkOffset + index] = 0xff.toByte()
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), fixture.key, fetch)
+        }
+    }
+
+    @Test
     fun rejectsOversizedMoovBeforeReadingItsBody() {
         val declaredSize = 64 * 1024 * 1024 + 1
         val header = ByteArray(16)

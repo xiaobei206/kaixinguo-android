@@ -63,12 +63,12 @@ class JSONFile<T : Any>(
     }
 
     private fun write(x: T) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
         try {
             val text = encode(x)
             file.parentFile?.mkdirs()
             // Written beside the file and moved over it, so a crash halfway
             // through cannot leave half a file behind.
-            val tmp = File(file.parentFile, file.name + ".tmp")
             FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray())
                 out.fd.sync()
@@ -79,6 +79,7 @@ class JSONFile<T : Any>(
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } catch (e: Exception) {
+            runCatching { tmp.delete() }
             debugLog { "store: ${file.name}: $e" }
         }
     }

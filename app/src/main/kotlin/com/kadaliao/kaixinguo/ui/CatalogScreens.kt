@@ -78,9 +78,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val handoffTimeFormatter = DateTimeFormatter
+    .ofPattern("MM-dd HH:mm", Locale.getDefault())
+    .withZone(ZoneId.systemDefault())
 
 /** DiscoverScreen is the recommended series. */
 @Composable
@@ -380,7 +385,7 @@ fun MineScreen() {
                             )
                         }
                         Text(
-                            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(result.completedAt)),
+                            handoffTimeFormatter.format(Instant.ofEpochMilli(result.completedAt)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -530,7 +535,7 @@ fun MineScreen() {
                             }
                         }
                         LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                            items(inbox, key = { it.reportId }) { report ->
+                            items(inbox, key = { "${it.reportId}|${it.receivedAt}" }) { report ->
                                 Column(
                                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),

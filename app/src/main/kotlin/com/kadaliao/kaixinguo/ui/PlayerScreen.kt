@@ -453,6 +453,7 @@ private class PlayerHud {
 
     /** How far the video has followed a swipe up or down, in pixels. */
     var offset by mutableFloatStateOf(0f)
+    var swipeAnimJob: kotlinx.coroutines.Job? = null
 
     /**
      * How bright the video shows, from 0 to 1: below 1 a dark layer covers
@@ -657,6 +658,8 @@ private fun Gestures(hud: PlayerHud, modifier: Modifier) {
         modifier.pointerInput(hud.touchLocked) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                hud.swipeAnimJob?.cancel()
+                hud.swipeAnimJob = null
                 hud.controlsPinned = true
                 try {
                 if (hud.touchLocked) {
@@ -770,7 +773,11 @@ private suspend fun AwaitPointerEventScope.swipe(down: PointerInputChange, playe
         }
     } finally {
         // Orientation changes / pointerInput cancellation must not leave the next page displaced.
-        if (!lifted) hud.offset = 0f
+        if (!lifted) {
+            hud.swipeAnimJob?.cancel()
+            hud.swipeAnimJob = null
+            hud.offset = 0f
+        }
     }
     val d = if (dy < 0) 1 else -1
     val can = if (d > 0) player.hasNext else player.hasPrevious
@@ -778,11 +785,15 @@ private suspend fun AwaitPointerEventScope.swipe(down: PointerInputChange, playe
     val vy = tracker.calculateVelocity().y
     val far = abs(dy) > h / 6 || (abs(vy) > 700.dp.toPx() && vy * dy > 0)
     if (!lifted || !can || !far) {
-        scope.launch { animate(hud.offset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> hud.offset = v } }
+        hud.swipeAnimJob?.cancel()
+        hud.swipeAnimJob = scope.launch {
+            animate(hud.offset, 0f, animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f)) { v, _ -> hud.offset = v }
+        }
         if (lifted && !can && abs(dy) > 50.dp.toPx()) hud.say(if (d > 0) "已经是最后一集了" else "已经是第一集了")
         return
     }
-    scope.launch {
+    hud.swipeAnimJob?.cancel()
+    hud.swipeAnimJob = scope.launch {
         animate(hud.offset, if (dy < 0) -h else h, animationSpec = tween(200, easing = FastOutLinearInEasing)) { v, _ -> hud.offset = v }
         player.step(d)
         hud.offset = 0f // the screen black, until the next episode
@@ -893,14 +904,21 @@ private fun requestSeekPreviewFrame(hud: PlayerHud, scope: CoroutineScope) {
         }
         val surface = hud.surfaceView ?: return@launch
         if (!surface.isAttachedToWindow || surface.width <= 0 || surface.height <= 0) return@launch
+        val holderSurface = surface.holder.surface
+        if (!holderSurface.isValid) return@launch
         val aspect = surface.width.toFloat() / surface.height.toFloat()
         val bitmapWidth = if (aspect >= 1f) 320 else (320 * aspect).roundToInt().coerceAtLeast(1)
         val bitmapHeight = if (aspect >= 1f) (320 / aspect).roundToInt().coerceAtLeast(1) else 320
         val frame = runCatching { Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return@launch
         val callback = PixelCopy.OnPixelCopyFinishedListener { result ->
-            if (result == PixelCopy.SUCCESS && hud.seeking && hud.seekPreviewRequestId == requestId) hud.seekPreviewBitmap = frame
+            if (result == PixelCopy.SUCCESS && hud.seeking && hud.seekPreviewRequestId == requestId) {
+                hud.seekPreviewBitmap = frame
+            } else {
+                frame.recycle()
+            }
         }
         runCatching { PixelCopy.request(surface, frame, callback, Handler(Looper.getMainLooper())) }
+            .onFailure { frame.recycle() }
     }
 }
 
@@ -1036,18 +1054,6 @@ private fun PlayerOverlay() {
     }
 }
 
-@Composable
-private fun DiagnosticValue(label: String, value: String) {
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        horizontalAlignment = Alignment.Start,
-    ) {
-        Text(label, color = Color.LightGray, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-        Text(value, color = Color.White, fontSize = 12.sp)
-    }
-}
-
 // MARK: - Over the video
 
 /** TopBar is what plays, and how fast, over the top of the video, with the way out, to turn the screen, to search and to more. */
@@ -1071,6 +1077,10 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, sear
                 player.page?.series?.title?.let {
                     Text(it, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall.merge(shadowed), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            if (showFullscreenClock) {
+                ClockBatteryPill()
+                Spacer(Modifier.width(6.dp))
             }
             if ((landscape || rotation?.locked == true) && rotation != null) {
                 IconButton(onClick = {
@@ -1106,16 +1116,6 @@ private fun TopBar(hud: PlayerHud, rotation: Rotation?, landscape: Boolean, sear
             )
             MoreMenu(hud)
         }
-        if (showFullscreenClock) {
-            Box(
-                Modifier.align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top))
-                    .height(48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                ClockBatteryPill()
-            }
-        }
     }
 }
 
@@ -1131,7 +1131,7 @@ private fun ClockBatteryPill() {
         while (true) {
             val nowMillis = System.currentTimeMillis()
             currentTime = java.time.LocalTime.now().format(clockFormat)
-            delay(60_000L - nowMillis % 60_000L)
+            delay((60_000L - nowMillis % 60_000L).coerceAtLeast(1_000L))
         }
     }
 
@@ -1879,6 +1879,20 @@ private fun StatsGraphRow(
     kind: StatsGraphKind,
     sweepPosition: () -> Float,
 ) {
+    val speedRatios = remember(samples, kind) {
+        if (kind != StatsGraphKind.SPEED) FloatArray(0) else {
+            val maxSpeedBps = 80_000_000.0
+            val floorSpeedBps = 100_000.0
+            val maxLog = kotlin.math.ln(1.0 + maxSpeedBps / floorSpeedBps)
+            FloatArray(samples.size) { index ->
+                val speedBps = samples[index].speedBps
+                if (speedBps <= 0L) 0f else {
+                    (kotlin.math.ln(1.0 + speedBps.toDouble() / floorSpeedBps) / maxLog)
+                        .toFloat().coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
     val reusablePath = remember { androidx.compose.ui.graphics.Path() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = 0.83f), fontSize = 9.sp, modifier = Modifier.width(112.dp), maxLines = 1)
@@ -1901,22 +1915,9 @@ private fun StatsGraphRow(
 
             when (kind) {
                 StatsGraphKind.SPEED -> {
-                    // A single blue hue; brightness (not hue or bars) carries the
-                    // speed history. Keep a dim continuous baseline while idle.
-                    val maxSpeedBps = 80_000_000.0
-                    val floorSpeedBps = 100_000.0
-                    val maxLog = kotlin.math.ln(1.0 + maxSpeedBps / floorSpeedBps)
-                    val ratios = samples.map { sample ->
-                        if (sample.speedBps <= 0L) 0f else {
-                            (kotlin.math.ln(1.0 + sample.speedBps.toDouble() / floorSpeedBps) / maxLog)
-                                .toFloat().coerceIn(0f, 1f)
-                        }
-                    }
+                    // Ratios are memoized with samples; no per-frame map, point list, or logarithms.
                     val baselineY = size.height - 0.65.dp.toPx()
                     val curveHeight = (size.height - 1.4.dp.toPx()).coerceAtLeast(1f)
-                    val points = ratios.mapIndexed { index, ratio ->
-                        Offset((index.toFloat() + 0.5f) * slot, baselineY - ratio * curveHeight)
-                    }
                     val speedBlue = Color(0xFF42A5F5)
                     drawLine(
                         speedBlue.copy(alpha = 0.18f),
@@ -1924,46 +1925,33 @@ private fun StatsGraphRow(
                         Offset(size.width, baselineY),
                         strokeWidth = 0.8.dp.toPx(),
                     )
-
-                    // Catmull-Rom-style cubic segments round off abrupt sample changes.
-                    // The entire time series is drawn, including zero/idle samples.
-                    for (index in 0 until points.lastIndex) {
-                        val p0 = points[(index - 1).coerceAtLeast(0)]
-                        val p1 = points[index]
-                        val p2 = points[index + 1]
-                        val p3 = points[(index + 2).coerceAtMost(points.lastIndex)]
-                        val dx = p2.x - p1.x
-                        val control1Y = (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, size.height)
-                        val control2Y = (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, size.height)
+                    val lastIdx = speedRatios.lastIndex
+                    for (index in 0 until lastIdx) {
+                        val y0 = baselineY - speedRatios[(index - 1).coerceAtLeast(0)] * curveHeight
+                        val y1 = baselineY - speedRatios[index] * curveHeight
+                        val y2 = baselineY - speedRatios[index + 1] * curveHeight
+                        val y3 = baselineY - speedRatios[(index + 2).coerceAtMost(lastIdx)] * curveHeight
+                        val x1 = (index.toFloat() + 0.5f) * slot
+                        val x2 = (index.toFloat() + 1.5f) * slot
+                        val dx = x2 - x1
+                        val control1Y = (y1 + (y2 - y0) / 6f).coerceIn(0f, size.height)
+                        val control2Y = (y2 - (y3 - y1) / 6f).coerceIn(0f, size.height)
                         reusablePath.reset()
-                        reusablePath.moveTo(p1.x, p1.y)
-                        reusablePath.cubicTo(
-                            p1.x + dx / 3f, control1Y,
-                            p2.x - dx / 3f, control2Y,
-                            p2.x, p2.y,
-                        )
-                        val intensity = ((ratios[index] + ratios[index + 1]) / 2f).coerceIn(0f, 1f)
+                        reusablePath.moveTo(x1, y1)
+                        reusablePath.cubicTo(x1 + dx / 3f, control1Y, x2 - dx / 3f, control2Y, x2, y2)
+                        val intensity = ((speedRatios[index] + speedRatios[index + 1]) / 2f).coerceIn(0f, 1f)
                         drawPath(
                             reusablePath,
                             speedBlue.copy(alpha = 0.08f + intensity * 0.12f),
-                            style = Stroke(
-                                width = (2.6f + intensity * 1.0f).dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
+                            style = Stroke(width = (2.6f + intensity).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                         drawPath(
                             reusablePath,
                             speedBlue.copy(alpha = 0.32f + intensity * 0.68f),
-                            style = Stroke(
-                                width = (1.15f + intensity * 0.45f).dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
+                            style = Stroke(width = (1.15f + intensity * 0.45f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                     }
                 }
-
                 StatsGraphKind.NETWORK -> {
                     // A fixed 2 MiB / 500 ms reference scale prevents typical
                     // CDN bursts from saturating every column. Square-root scaling

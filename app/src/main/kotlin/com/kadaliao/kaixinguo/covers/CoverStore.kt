@@ -65,11 +65,31 @@ class CoverStore(private val dir: File) {
     companion object {
         /** The longest side covers are kept at, in pixels: a grid's poster on a dense screen, or the series page's. */
         const val MAX_PIXELS = 600
+        private const val MAX_DISK_BYTES = 150L * 1024L * 1024L
+        private const val PRUNE_DISK_TARGET_BYTES = 120L * 1024L * 1024L
+        private const val PRUNE_EVERY_SAVES = 40
+
+        private fun memoryCacheLimitBytes(): Int {
+            val dynamic = (Runtime.getRuntime().maxMemory() / 6L)
+                .coerceIn(16L shl 20, 96L shl 20)
+            return dynamic.toInt()
+        }
     }
 
-    private val memory = object : LruCache<String, Bitmap>(96 shl 20) {
+    private val memory = object : LruCache<String, Bitmap>(memoryCacheLimitBytes()) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
+    private val savesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun trimMemory(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> memory.evictAll()
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
+                memory.trimToSize(memory.size() / 2)
+        }
+    }
+
+    fun clearMemory() = memory.evictAll()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val io = Dispatchers.IO.limitedParallelism(6)
@@ -102,7 +122,17 @@ class CoverStore(private val dir: File) {
             cached.delete()
             return null
         }
-        return runCatching { cached.readBytes() }.getOrNull()
+        val bytes = runCatching { cached.readBytes() }.getOrNull() ?: run {
+            cached.delete()
+            return null
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            cached.delete()
+            return null
+        }
+        return bytes
     }
 
     /** Names a cover by its URL without the query, whose signature changes from one response to the next. */
@@ -121,6 +151,7 @@ class CoverStore(private val dir: File) {
                 path.delete()
             } else {
                 decodeScaled(ImageDecoder.createSource(path))?.let { return it }
+                path.delete()
             }
         }
         val bytes = download(raw) ?: return null
@@ -180,10 +211,30 @@ class CoverStore(private val dir: File) {
     private fun save(img: Bitmap, path: File) {
         val tmp = File(path.path + ".tmp")
         try {
-            FileOutputStream(tmp).use { img.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-            tmp.renameTo(path)
-        } catch (e: Exception) {
+            val compressed = FileOutputStream(tmp).use {
+                img.compress(Bitmap.CompressFormat.JPEG, 85, it)
+            }
+            if (!compressed || !tmp.renameTo(path)) {
+                tmp.delete()
+                return
+            }
+            if (savesSincePrune.incrementAndGet() >= PRUNE_EVERY_SAVES) {
+                savesSincePrune.set(0)
+                pruneDiskCache()
+            }
+        } catch (_: Exception) {
             tmp.delete()
+        }
+    }
+
+    private fun pruneDiskCache() {
+        val files = dir.listFiles { f -> f.isFile && f.extension == "jpg" }.orEmpty()
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_DISK_BYTES) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= PRUNE_DISK_TARGET_BYTES) break
+            val length = file.length()
+            if (file.delete()) total -= length
         }
     }
 }

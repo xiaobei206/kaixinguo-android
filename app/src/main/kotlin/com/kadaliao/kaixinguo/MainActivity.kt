@@ -418,6 +418,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val model = app.model ?: return
         intent.data?.let { open(it, model) }
     }
@@ -426,6 +427,7 @@ class MainActivity : ComponentActivity() {
         handoffStopRecorded = false
         super.onStart()
         startDiagnosticReceiverIfEnabled()
+        startHandoffReceiverIfEnabled()
         // Connecting to the session starts its service, which keeps the
         // episode playing with the screen off.
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))

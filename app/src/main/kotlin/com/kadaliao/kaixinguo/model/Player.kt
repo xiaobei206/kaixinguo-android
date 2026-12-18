@@ -621,6 +621,7 @@ class Player internal constructor(
 
     /** Plays at r from now on, for the episodes after too. */
     fun chooseSpeed(r: Float) {
+        if (r != DOUBLE_RATE && doubleSpeed == DoubleSpeed.LOCKED) doubleSpeed = DoubleSpeed.OFF
         speed = r
         video.speed = r
     }
@@ -683,8 +684,7 @@ class Player internal constructor(
             try {
                 app.catalog.resetDevice()
                 if (gen != token) return@launch
-                futures.clear()
-                prefetchedStreams.clear()
+                clearAllStreamCaches()
                 play(id, n, from)
             } catch (e: CancellationException) {
                 throw e
@@ -1015,7 +1015,10 @@ class Player internal constructor(
                                     val farthestKey = prefetchedStreams.entries
                                         .maxByOrNull { kotlin.math.abs(it.value.episodeNumber - currentNumber) }
                                         ?.key ?: break
-                                    prefetchedStreams.remove(farthestKey)
+                                    val evicted = prefetchedStreams.remove(farthestKey)
+                                    if (evicted != null && evicted.uri != activeStreamUri) {
+                                        streams.demoteMemory(evicted.uri)
+                                    }
                                 }
                             }
                             prepared += nextNumber
@@ -1077,11 +1080,7 @@ class Player internal constructor(
      * its current read, but subsequent reads fall back to the network and new resolution
      * cannot accidentally reuse an old Future result.
      */
-    fun invalidatePlaybackCache() {
-        clearTransitionState("匿名设备已更换，播放缓存已清理")
-        gen++ // Prevent any in-flight old-identity resolution from starting playback after reset.
-        prefetchJob?.cancel()
-        prefetchJob = null
+    private fun clearAllStreamCaches() {
         futures.clear()
         val uris = buildSet {
             prefetchedStreams.values.forEach { add(it.uri) }
@@ -1094,6 +1093,14 @@ class Player internal constructor(
         activeStreamUri = null
         activeStreamEpisodeId = null
         prewarmEpisodes = emptyList()
+    }
+
+    fun invalidatePlaybackCache() {
+        clearTransitionState("匿名设备已更换，播放缓存已清理")
+        gen++ // Prevent any in-flight old-identity resolution from starting playback after reset.
+        prefetchJob?.cancel()
+        prefetchJob = null
+        clearAllStreamCaches()
         prewarmStatus = "匿名设备已更换，等待重新预热"
     }
 

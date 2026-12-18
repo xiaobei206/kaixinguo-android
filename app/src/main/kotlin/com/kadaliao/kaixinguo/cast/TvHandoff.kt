@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -17,6 +18,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -419,6 +421,8 @@ class TvDiscovery(context: Context) {
             resolvingActive = false
             activeResolveName = null
         }
+        onChanged = null
+        onError = null
         listeners.forEach { listener -> runCatching { manager.stopServiceDiscovery(listener) } }
         releaseMulticastLock()
     }
@@ -497,7 +501,7 @@ class TvDiscovery(context: Context) {
                 override fun onServiceResolved(info: NsdServiceInfo) {
                     if (!completed.compareAndSet(false, true)) return
                     completeResolution()
-                    val host = info.host?.hostAddress
+                    val host = preferredHostAddress(info)
                     val port = info.port
                     var deviceToHydrate: TvDevice? = null
                     var published = false
@@ -558,6 +562,21 @@ class TvDiscovery(context: Context) {
         }
     }
 
+    private fun preferredHostAddress(info: NsdServiceInfo): String? {
+        val candidates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching { info.hostAddresses }.getOrNull().orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            listOfNotNull(info.host)
+        }
+        val selected = candidates.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+            ?: candidates.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?: candidates.firstOrNull { !it.isLoopbackAddress }
+            ?: candidates.firstOrNull()
+        // Keep an IPv6 scope ID if IPv4 is unavailable; link-local IPv6 needs it.
+        return selected?.hostAddress?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     private fun shouldHydrateViaTcp(device: TvDevice, txtCount: Int): Boolean =
         txtCount <= 0 ||
             device.deviceId.isBlank() ||
@@ -583,7 +602,7 @@ class TvDiscovery(context: Context) {
                     val mergedShortCode = probed.shortCode.ifBlank { initial.shortCode }
                     val mergedAppName = probed.appName.ifBlank { initial.appName }
                     val mergedDisplayName = RelayDeviceNames.discoveredDisplayName(
-                        label = probed.displayName.ifBlank { if (probed.legacyReply) initial.displayName else "" },
+                        label = probed.displayName.ifBlank { initial.displayName },
                         manufacturer = mergedManufacturer,
                         model = mergedModel,
                         isPhone = mergedType != "tv",

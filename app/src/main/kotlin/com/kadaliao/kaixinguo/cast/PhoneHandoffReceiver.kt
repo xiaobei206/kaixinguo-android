@@ -18,6 +18,7 @@ import java.net.Socket
 import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -159,6 +160,7 @@ class PhoneHandoffReceiver(context: Context) {
     @Volatile private var registration: NsdManager.RegistrationListener? = null
     @Volatile private var onPlay: ((PhoneHandoffRequest, (PhoneHandoffReply) -> Unit) -> Unit)? = null
     @Volatile private var onFailure: ((String) -> Unit)? = null
+    private val pendingReplies = ConcurrentHashMap<String, (PhoneHandoffReply) -> Unit>()
 
     fun start(
         onPlay: (PhoneHandoffRequest, (PhoneHandoffReply) -> Unit) -> Unit,
@@ -214,7 +216,7 @@ class PhoneHandoffReceiver(context: Context) {
         }
     }
 
-    fun stop() {
+    fun stop(cancelReason: String = "$displayName 已退到后台，接力已中止") {
         val (oldRegistration, oldServer) = synchronized(lifecycleLock) {
             started.set(false)
             val current = registration to server
@@ -224,10 +226,19 @@ class PhoneHandoffReceiver(context: Context) {
         }
         oldRegistration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
         runCatching { oldServer?.close() }
+        // Wake requests waiting for player confirmation before closing their worker executor.
+        pendingReplies.entries.toList().forEach { (transferId, replyCallback) ->
+            if (pendingReplies.remove(transferId, replyCallback)) {
+                runCatching {
+                    replyCallback(PhoneHandoffReply(transferId, false, cancelReason, state = "cancelled"))
+                }
+            }
+        }
         onPlay = null
         onFailure = null
         acceptExecutor.shutdownNow()
-        clientExecutor.shutdownNow()
+        // Keep handleClient workers alive long enough to write a cancelled acknowledgement.
+        clientExecutor.shutdown()
     }
 
     private fun registerService(port: Int) {
@@ -344,31 +355,43 @@ class PhoneHandoffReceiver(context: Context) {
                 val completed = AtomicBoolean(false)
                 val replyRef = AtomicReference<PhoneHandoffReply?>(null)
                 val callback: (PhoneHandoffReply) -> Unit = { reply ->
+                    pendingReplies.remove(request.transferId)
                     if (completed.compareAndSet(false, true)) {
                         replyRef.set(reply)
                         latch.countDown()
                     }
                 }
-                handler(request, callback)
-                val finished = latch.await(37, TimeUnit.SECONDS)
-                val finalReply = if (finished) {
-                    replyRef.get() ?: PhoneHandoffReply(
-                        request.transferId, false, "$displayName 未完成播放确认", state = "failed",
+                pendingReplies[request.transferId] = callback
+                try {
+                    if (!started.get()) {
+                        callback(PhoneHandoffReply(
+                            request.transferId, false, "$displayName 接力接收已关闭", state = "cancelled",
+                        ))
+                    } else {
+                        handler(request, callback)
+                    }
+                    val finished = latch.await(37, TimeUnit.SECONDS)
+                    val finalReply = if (finished) {
+                        replyRef.get() ?: PhoneHandoffReply(
+                            request.transferId, false, "$displayName 未完成播放确认", state = "failed",
+                        )
+                    } else {
+                        PhoneHandoffReply(
+                            request.transferId, false, "$displayName 加载视频超时，请检查网络或重试", state = "timeout",
+                        )
+                    }
+                    writePlayReply(
+                        client,
+                        finalReply.copy(
+                            seriesId = finalReply.seriesId.ifBlank { request.payload.seriesId },
+                            seriesTitle = finalReply.seriesTitle.ifBlank { request.payload.seriesTitle },
+                            episode = if (finalReply.episode > 0) finalReply.episode else request.payload.episode,
+                            positionMs = if (finalReply.positionMs > 0L) finalReply.positionMs else request.payload.positionMs,
+                        ),
                     )
-                } else {
-                    PhoneHandoffReply(
-                        request.transferId, false, "$displayName 加载视频超时，请检查网络或重试", state = "timeout",
-                    )
+                } finally {
+                    pendingReplies.remove(request.transferId, callback)
                 }
-                writePlayReply(
-                    client,
-                    finalReply.copy(
-                        seriesId = finalReply.seriesId.ifBlank { request.payload.seriesId },
-                        seriesTitle = finalReply.seriesTitle.ifBlank { request.payload.seriesTitle },
-                        episode = if (finalReply.episode > 0) finalReply.episode else request.payload.episode,
-                        positionMs = if (finalReply.positionMs > 0L) finalReply.positionMs else request.payload.positionMs,
-                    ),
-                )
             } catch (e: Exception) {
                 Log.w(TAG, "handoff request rejected", e)
                 runCatching {

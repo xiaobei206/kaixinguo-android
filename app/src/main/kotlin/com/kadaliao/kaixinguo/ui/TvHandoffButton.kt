@@ -149,11 +149,11 @@ fun TvHandoffButton(
             onDismissRequest = {
                 if (!sending) dismissDialog()
             },
-            title = { Text("\"搜索同一局域网内的红果 TV、开心果 Android 和贝小果 iOS。选择设备后交接剧集与播放进度，等待对方真正起播后回显结果。\"") },
+            title = { Text("接力播放") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "搜索同一局域网内的 hongguoTV 电视和已开启接力的开心果 Android。选择设备后交接剧集与播放进度。",
+                        "搜索同一局域网内的红果 TV、开心果 Android 和贝小果 iOS。选择设备后交接剧集与播放进度。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -187,8 +187,11 @@ fun TvHandoffButton(
                                             payload.save(context)
                                             recent = payload
                                             val player = model.player
-                                            val active = player.isPresented && player.seriesID == payload.seriesId &&
-                                                player.number == payload.episode
+                                            fun isSameActiveEpisode(): Boolean =
+                                                player.isPresented &&
+                                                    player.seriesID == payload.seriesId &&
+                                                    player.number == payload.episode
+                                            val active = isSameActiveEpisode()
                                             val resumeOnFailure = active && player.playing
                                             if (active) player.video.pause()
                                             model.scope.launch {
@@ -210,7 +213,7 @@ fun TvHandoffButton(
                                                             direction = "outbound",
                                                             seriesTitle = confirmedTitle,
                                                         )
-                                                        if (active) {
+                                                        if (isSameActiveEpisode()) {
                                                             player.leave()
                                                             application.saveSession()
                                                         }
@@ -232,26 +235,38 @@ fun TvHandoffButton(
                                                             direction = "outbound",
                                                             seriesTitle = payload.seriesTitle,
                                                         )
-                                                        if (resumeOnFailure) player.video.play()
+                                                        if (resumeOnFailure && isSameActiveEpisode()) player.video.play()
                                                         error = response.message
                                                     }
                                                 } catch (e: TvHandoffException) {
                                                     val message = e.message ?: "交接失败"
                                                     TvHandoffResultRecord.save(
-                                                        application, device.displayName, payload,
-                                                        success = false, outcomeUnknown = e.outcomeUnknown,
+                                                        context = application,
+                                                        deviceName = device.displayName,
+                                                        payload = payload,
+                                                        success = false,
+                                                        outcomeUnknown = e.outcomeUnknown,
                                                         message = message,
+                                                        deviceType = device.deviceType,
+                                                        direction = "outbound",
+                                                        seriesTitle = payload.seriesTitle,
                                                     )
-                                                    if (!e.outcomeUnknown && resumeOnFailure) player.video.play()
+                                                    if (!e.outcomeUnknown && resumeOnFailure && isSameActiveEpisode()) player.video.play()
                                                     error = message
                                                 } catch (e: Exception) {
                                                     val message = e.message ?: "交接失败"
                                                     TvHandoffResultRecord.save(
-                                                        application, device.displayName, payload,
-                                                        success = false, outcomeUnknown = false,
+                                                        context = application,
+                                                        deviceName = device.displayName,
+                                                        payload = payload,
+                                                        success = false,
+                                                        outcomeUnknown = false,
                                                         message = message,
+                                                        deviceType = device.deviceType,
+                                                        direction = "outbound",
+                                                        seriesTitle = payload.seriesTitle,
                                                     )
-                                                    if (resumeOnFailure) player.video.play()
+                                                    if (resumeOnFailure && isSameActiveEpisode()) player.video.play()
                                                     error = message
                                                 } finally {
                                                     sending = false

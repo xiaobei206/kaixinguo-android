@@ -20,7 +20,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -95,7 +95,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Divider(color = Color(0xFF39332A))
+                HorizontalDivider(color = Color(0xFF39332A))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -194,7 +194,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         }
                     }
 
-                    Divider(color = Color(0xFF39332A))
+                    HorizontalDivider(color = Color(0xFF39332A))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("连播切集引擎", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
                         Text("控制集与集之间的交接方式。默认保持原有经典切集；A/B 可在这里切换和调参，应用后立即生效。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
@@ -285,7 +285,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         }
                     }
 
-                    Divider(color = Color(0xFF39332A))
+                    HorizontalDivider(color = Color(0xFF39332A))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Geek 参数", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
                         Text("下列参数已直接控制播放器的真实预热任务。修改后点击底部“应用参数”。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
@@ -344,7 +344,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         )
                     }
 
-                    Divider(color = Color(0xFF39332A))
+                    HorizontalDivider(color = Color(0xFF39332A))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("内存缓存", style = MaterialTheme.typography.titleLarge, color = LabGold, fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,7 +353,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         }
                         Text("范围 64–4096 MiB。目标值不是启动时预留量；运行时额度根据应用堆空间和系统内存压力动态约束。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         Slider(
-                            value = draft.ramLimitMiB.toFloat(),
+                            value = draft.ramLimitMiB.coerceIn(64, 4096).toFloat(),
                             onValueChange = {
                                 val value = ((it / 64f).roundToInt() * 64).coerceIn(64, 4096)
                                 draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, ramLimitMiB = value)
@@ -466,6 +466,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                         }
                         Text("范围 0–1024 MiB。0 表示闪存可用时尽量缓存整集；闪存关闭或不可用时，预取量仍受当前 RAM 预算限制。缓存保留原始字节，播放时才按 CENC 文件偏移解密。", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         Slider(
+                            enabled = draft.mediaPrefetchEnabled,
                             value = draft.prefetchLimitMiB.toFloat(),
                             onValueChange = {
                                 val value = ((it / 16f).roundToInt() * 16).coerceIn(0, 1024)
@@ -496,7 +497,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = LabMuted,
                         )
-                        Divider(color = Color(0xFF39332A))
+                        HorizontalDivider(color = Color(0xFF39332A))
                         Text("RAM 缓存：${labBytes(stats.memoryCachedBytes)} 有效数据 / ${labBytes(stats.memoryAllocatedBytes)} 实际占用", style = MaterialTheme.typography.bodySmall, color = LabText)
                         Text("RAM 预算：目标 ${labBytes(stats.memoryTargetBytes)} · 当前有效额度 ${labBytes(stats.memoryEffectiveBudgetBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
                         Text("RAM 命中：${labBytes(stats.memoryHitBytes)}", style = MaterialTheme.typography.bodySmall, color = LabMuted)
@@ -515,7 +516,7 @@ fun PlaybackLabDialog(model: AppModel, onDismiss: () -> Unit) {
                     Spacer(Modifier.height(4.dp))
                 }
 
-                Divider(color = Color(0xFF39332A))
+                HorizontalDivider(color = Color(0xFF39332A))
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

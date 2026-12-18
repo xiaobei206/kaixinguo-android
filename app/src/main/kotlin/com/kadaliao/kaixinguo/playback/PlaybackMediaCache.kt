@@ -19,6 +19,7 @@ import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
 import com.kadaliao.kaixinguo.model.DiskCacheMode
 import com.kadaliao.kaixinguo.model.PlaybackLabConfig
 import com.kadaliao.kaixinguo.model.PlaybackLabStats
@@ -148,7 +149,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val evictor = AdaptiveCacheEvictor(config.diskLimitMiB.toLong() * MIB)
     private val diskCacheDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         diskDirectory.mkdirs()
-        SimpleCache(diskDirectory, evictor)
+        SimpleCache(diskDirectory, evictor, StandaloneDatabaseProvider(appContext))
     }
 
     private val networkTransferListener = object : TransferListener {
@@ -565,6 +566,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private inner class AdaptiveCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
         @Volatile private var maxBytes = initialMaxBytes.coerceAtLeast(0L)
         @Volatile private var currentSize = 0L
+        private var removingSpan: CacheSpan? = null
+        private var removedCurrentSpan = false
         private val leastRecentlyUsed = TreeSet<CacheSpan> { left, right ->
             val timestampOrder = left.lastTouchTimestamp.compareTo(right.lastTouchTimestamp)
             if (timestampOrder != 0) timestampOrder else left.compareTo(right)
@@ -594,7 +597,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         }
 
         override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
-            // The set may have been polled before removeSpan; this callback remains authoritative.
+            if (span == removingSpan) removedCurrentSpan = true
             leastRecentlyUsed.remove(span)
             currentSize = (currentSize - span.length).coerceAtLeast(0L)
         }
@@ -612,9 +615,14 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             var attempts = leastRecentlyUsed.size
             while (currentSize + requiredSpace > maxBytes && attempts > 0) {
                 val oldest = leastRecentlyUsed.pollFirst() ?: break
-                val before = currentSize
-                runCatching { cache.removeSpan(oldest) }
-                if (currentSize >= before) skipped += oldest
+                removingSpan = oldest
+                removedCurrentSpan = false
+                try {
+                    runCatching { cache.removeSpan(oldest) }
+                } finally {
+                    removingSpan = null
+                }
+                if (!removedCurrentSpan) skipped += oldest
                 attempts--
             }
             leastRecentlyUsed.addAll(skipped)

@@ -253,7 +253,7 @@ class StreamSource(
             if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
             throw e
         } finally {
-            ds.close()
+            runCatching { ds.close() }
         }
     }
 }
@@ -291,10 +291,12 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var end = 0L // past the last byte wanted
     private var fileSize: Long? = null
     private var source = 0
-    private var tries = 0 // downloads of this range that broke off
+    private var tries = 0 // consecutive failures since sustained progress
+    private var lastRetryPosition = -1L
     private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
+        if (dataSpec.position < 0L) throw IOException("无效的视频字节偏移")
         spec = dataSpec
         transferInitializing(dataSpec)
         val s = registry[dataSpec.uri.toString()] ?: throw IOException("这一集的地址已经失效")
@@ -311,8 +313,11 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             f.size != null -> minOf(f.size, requestedEnd)
             else -> requestedEnd
         }
-        source = s.good
+        val currentSources = s.sources
+        if (currentSources.isEmpty()) throw IOException("没有可用的视频地址")
+        source = s.good.coerceIn(0, currentSources.lastIndex)
         tries = 0
+        lastRetryPosition = -1L
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
@@ -334,6 +339,10 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 closeUpstream()
                 layout?.decrypt(buffer, offset, cached, readPosition)
                 position += cached
+                if (tries > 0 && lastRetryPosition >= 0L && position - lastRetryPosition >= 64L * 1024L) {
+                    tries = 0
+                    lastRetryPosition = -1L
+                }
                 s.markActive(position)
                 bytesTransferred(cached)
                 return cached
@@ -359,6 +368,10 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 s.storeMemory(readPosition, buffer, offset, n, priority = 4)
                 layout?.decrypt(buffer, offset, n, readPosition)
                 position += n
+                if (tries > 0 && lastRetryPosition >= 0L && position - lastRetryPosition >= 64L * 1024L) {
+                    tries = 0
+                    lastRetryPosition = -1L
+                }
                 s.markActive(position)
                 stream?.good = source
                 bytesTransferred(n)
@@ -369,12 +382,15 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
 
     /** Asks for the rest of the range, from the other source when there is one. */
     private fun connect() {
-        val s = stream!!
+        val s = stream ?: throw IOException("播放资源已关闭")
         while (true) {
             closeUpstream()
+            val currentSources = s.sources
+            if (currentSources.isEmpty()) throw IOException("没有可用的视频地址")
+            source = source.coerceIn(0, currentSources.lastIndex)
             val ds = http.createDataSource()
             try {
-                val request = DataSpec.Builder().setUri(s.sources[source]).setPosition(position)
+                val request = DataSpec.Builder().setUri(currentSources[source]).setPosition(position)
                 // Leave length unset for an unknown-size stream. Sending a Range ending at
                 // Long.MAX_VALUE is not portable across HTTP servers or cache implementations.
                 if (fileSize != null || spec?.length != C.LENGTH_UNSET.toLong()) {
@@ -393,10 +409,12 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     /** Whether to try the range once more, switching sources if there is another. */
     private fun again(): Boolean {
         val s = stream ?: return false
-        if (tries >= 2 || Thread.currentThread().isInterrupted) return false
+        val currentSources = s.sources
+        if (currentSources.isEmpty() || tries >= 2 || Thread.currentThread().isInterrupted) return false
         registry.noteNetworkTrouble()
         tries++
-        source = (source + 1) % s.sources.size
+        lastRetryPosition = position
+        source = (source.coerceAtLeast(0) + 1) % currentSources.size
         return true
     }
 

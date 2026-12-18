@@ -113,6 +113,16 @@ class KaixinguoApplication : Application() {
             .onFailure { Log.w("kxg", "无法监听当前网络类型；将继续使用移动数据配置", it) }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::covers.isInitialized) covers.trimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::covers.isInitialized) covers.clearMemory()
+    }
+
     override fun onTerminate() {
         networkCallback?.let { callback ->
             getSystemService(ConnectivityManager::class.java)?.let { manager ->

@@ -605,33 +605,60 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
 
 /** Places the track's samples in the file from its chunks. */
 private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
-    if (stsc.isEmpty() || t.offsets.isEmpty()) throw CencException("cenc: no chunks")
+    if (stsc.isEmpty() || stsc.size % 2 != 0 || t.offsets.isEmpty()) {
+        throw CencException("cenc: no chunks or malformed stsc")
+    }
     if (t.ivs.size != t.sizes.size || t.subs.size != t.sizes.size) {
         throw CencException("cenc: sample info count does not match stsz")
     }
+    val totalChunks = t.offsets.size.toLong()
     val out = ArrayList<Sample>(t.sizes.size)
-    var k = 0
-    var e = 0
-    while (e < stsc.size) {
-        val first = stsc[e].toInt() - 1
-        val per = stsc[e + 1]
-        var last = t.offsets.size
-        if (e + 2 < stsc.size) last = stsc[e + 2].toInt() - 1
-        var chunk = maxOf(first, 0)
-        while (chunk < last && chunk < t.offsets.size) {
-            var off = t.offsets[chunk]
-            var j = 0L
-            while (j < per && k < t.sizes.size) {
-                out += Sample(off, t.sizes[k], t.ivs[k], t.subs[k])
-                off += t.sizes[k]
-                k++
-                j++
+    var sampleIndex = 0
+    var entry = 0
+    var previousFirstChunk = 0L
+    while (entry < stsc.size) {
+        val firstChunkOneBased = stsc[entry]
+        val samplesPerChunk = stsc[entry + 1]
+        if (firstChunkOneBased < 1L ||
+            firstChunkOneBased > totalChunks ||
+            (entry == 0 && firstChunkOneBased != 1L) ||
+            firstChunkOneBased <= previousFirstChunk ||
+            samplesPerChunk <= 0L
+        ) {
+            throw CencException("cenc: invalid stsc entry")
+        }
+        val lastExclusive = if (entry + 2 < stsc.size) {
+            val nextFirstChunk = stsc[entry + 2]
+            if (nextFirstChunk <= firstChunkOneBased || nextFirstChunk > totalChunks) {
+                throw CencException("cenc: non-monotonic stsc")
+            }
+            nextFirstChunk - 1L
+        } else {
+            totalChunks
+        }
+        var chunk = firstChunkOneBased - 1L
+        while (chunk < lastExclusive && chunk < totalChunks) {
+            var offset = t.offsets[chunk.toInt()]
+            if (offset < 0L) throw CencException("cenc: negative chunk offset")
+            var inChunk = 0L
+            while (inChunk < samplesPerChunk && sampleIndex < t.sizes.size) {
+                val sampleSize = t.sizes[sampleIndex]
+                if (sampleSize < 0L || offset > Long.MAX_VALUE - sampleSize) {
+                    throw CencException("cenc: sample offset overflow")
+                }
+                out += Sample(offset, sampleSize, t.ivs[sampleIndex], t.subs[sampleIndex])
+                offset += sampleSize
+                sampleIndex++
+                inChunk++
             }
             chunk++
         }
-        e += 2
+        previousFirstChunk = firstChunkOneBased
+        entry += 2
     }
-    if (k != t.sizes.size) throw CencException("cenc: chunks hold $k of ${t.sizes.size} samples")
+    if (sampleIndex != t.sizes.size) {
+        throw CencException("cenc: chunks hold $sampleIndex of ${t.sizes.size} samples")
+    }
     return out
 }
 
@@ -649,20 +676,22 @@ internal class Box(val buf: Buffer, val at: Int, val bodyAt: Int, val end: Int, 
     companion object {
         /** Reads the box at `at`, which must end by `limit`. */
         fun parse(buf: Buffer, at: Int, limit: Int): Box? {
-            if (at.toLong() + 8 > limit) return null
+            if (at < 0 || limit < at || limit > buf.bytes.size || limit - at < 8) return null
             var size = be32(buf.bytes, at)
             var hdr = 8
             if (size == 1L) {
-                if (at.toLong() + 16 > limit) return null
+                if (limit - at < 16) return null
                 val big = be64(buf.bytes, at + 8)
-                if (big < 0) return null
+                if (big < 0L) return null
                 size = big
                 hdr = 16
             } else if (size == 0L) {
                 size = (limit - at).toLong()
             }
-            if (size < hdr || at + size > limit) return null
-            return Box(buf, at, at + hdr, (at + size).toInt(), fourCC(buf.bytes, at + 4))
+            val available = (limit - at).toLong()
+            if (size < hdr.toLong() || size > available) return null
+            val end = at + size.toInt()
+            return Box(buf, at, at + hdr, end, fourCC(buf.bytes, at + 4))
         }
     }
 

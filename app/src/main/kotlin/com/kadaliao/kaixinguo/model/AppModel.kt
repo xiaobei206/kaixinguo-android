@@ -54,7 +54,7 @@ class AppModel(
         diagnosticName = "推荐"
         diagnosticContext = "Catalog.discover(DiscoverOptions); 推荐首页本地缓存文件 home.json"
     }
-    private val feeds = HashMap<String, Feed>()
+    private val feeds = LinkedHashMap<String, Feed>(16, 0.75f, true)
     var rankContents by mutableStateOf(emptyList<RankContent>())
         private set
 
@@ -206,8 +206,18 @@ class AppModel(
         player.play(p.seriesID, p.episode, start, paused = !p.playing)
     }
 
-    /** The feed of key, made with make the first time. */
-    private fun feed(key: String, make: () -> Feed): Feed = feeds.getOrPut(key, make)
+    /** Search feeds are bounded so one long search session cannot grow the feed map forever. */
+    private fun feed(key: String, make: () -> Feed): Feed {
+        feeds[key]?.let { return it }
+        val created = make()
+        feeds[key] = created
+        if (feeds.size > 32) {
+            val oldestSearch = feeds.keys.firstOrNull { it.startsWith("search:") && it != key }
+            val evict = oldestSearch ?: feeds.keys.firstOrNull { it != key }
+            if (evict != null) feeds.remove(evict)
+        }
+        return created
+    }
 
     // MARK: - 排行榜
 
@@ -524,7 +534,19 @@ class AppModel(
 
                     val previous = current.seasons.associateBy { it.seriesID }
                     val merged = current.seasons.associateBy { it.seriesID }.toMutableMap()
-                    for (candidate in observed.distinctBy { it.seriesID }) {
+                    val mergedObserved = observed
+                        .groupBy { it.seriesID }
+                        .values
+                        .map { entries ->
+                            entries.reduce { acc, item ->
+                                acc.copy(
+                                    title = acc.title.ifBlank { item.title },
+                                    number = maxOf(acc.number, item.number),
+                                    episodeCount = maxOf(acc.episodeCount, item.episodeCount),
+                                )
+                            }
+                        }
+                    for (candidate in mergedObserved) {
                         val old = previous[candidate.seriesID]
                         if (!current.initialized) {
                             // On the first successful pass, record what was already available without alarming.

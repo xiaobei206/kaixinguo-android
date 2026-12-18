@@ -38,6 +38,7 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val MAX_APK_BYTES = 200L * 1024L * 1024L
+    private const val MAX_METADATA_BYTES = 4 * 1024 * 1024
     private const val INSTALL_STATUS_PREFS = "update_install_status"
     private const val TAG = "KaixinguoUpdater"
     private val safeApkNamePattern = Regex("""^kaixinguo-android-v[0-9]+(?:\.[0-9]+){2}-(?:arm64-v8a|armeabi-v7a|x86_64|universal)\.apk$""")
@@ -316,6 +317,10 @@ object AppUpdater {
     /** Abandon an older session when the user explicitly retries a missing confirmation screen. */
     fun abandonInstallSession(context: Context, sessionId: Int) {
         if (sessionId < 0) return
+        liveInstallConfirmationIntents.remove(sessionId)
+        context.getSharedPreferences(INSTALL_STATUS_PREFS, Context.MODE_PRIVATE).edit()
+            .remove(installConfirmationPreferenceKey(sessionId))
+            .commit()
         runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
             .onFailure { Log.w(TAG, "Could not abandon previous install session $sessionId", it) }
     }
@@ -384,7 +389,32 @@ object AppUpdater {
             statusEditor.remove(installConfirmationPreferenceKey(sessionId))
             liveInstallConfirmationIntents.remove(sessionId)
         }
+
+        val existingKeys = statusPrefs.all.keys
+        val sessionIds = (existingKeys.mapNotNull { key ->
+            if (key.startsWith("status_")) key.removePrefix("status_").toIntOrNull() else null
+        } + sessionId).toSet()
+        val pendingIds = sessionIds.filter { id ->
+            val sessionStatus = if (id == sessionId) status else statusPrefs.getInt("status_$id", Int.MIN_VALUE)
+            sessionStatus == PackageInstaller.STATUS_PENDING_USER_ACTION
+        }.toSet()
+        val keepHistoryIds = sessionIds.sortedDescending().take(8).toSet() + pendingIds + sessionId
+        for (key in existingKeys) {
+            when {
+                key.startsWith("status_") || key.startsWith("message_") -> {
+                    val id = key.substringAfter('_').toIntOrNull()
+                    if (id != null && id !in keepHistoryIds) statusEditor.remove(key)
+                }
+                key.startsWith("confirmation_") -> {
+                    val id = key.removePrefix("confirmation_").toIntOrNull()
+                    if (id != null && id !in pendingIds) statusEditor.remove(key)
+                }
+            }
+        }
         statusEditor.commit()
+        liveInstallConfirmationIntents.keys.toList().forEach { id ->
+            if (id !in pendingIds) liveInstallConfirmationIntents.remove(id)
+        }
 
         context.sendBroadcast(
             Intent(ACTION_INSTALL_STATE_CHANGED)
@@ -437,6 +467,24 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
     fun canInstallPackages(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
+    private fun readLimitedUtf8(connection: HttpURLConnection): String {
+        val declaredLength = connection.contentLengthLong
+        check(declaredLength <= MAX_METADATA_BYTES.toLong()) { "更新元数据体积异常" }
+        return connection.inputStream.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                check(total <= MAX_METADATA_BYTES) { "更新元数据体积超出上限" }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray().toString(Charsets.UTF_8)
+        }
+    }
+
     private fun getJsonArray(address: String): org.json.JSONArray {
         val connection = (URL(address).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -448,7 +496,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
         }
         try {
             check(connection.responseCode in 200..299) { "GitHub 更新检查失败：HTTP ${connection.responseCode}" }
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { org.json.JSONArray(it.readText()) }
+            return org.json.JSONArray(readLimitedUtf8(connection))
         } finally {
             connection.disconnect()
         }
@@ -465,7 +513,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
         }
         try {
             check(connection.responseCode in 200..299) { "GitHub 更新检查失败：HTTP ${connection.responseCode}" }
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+            return JSONObject(readLimitedUtf8(connection))
         } finally {
             connection.disconnect()
         }
