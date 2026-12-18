@@ -637,11 +637,14 @@ class CatalogTest {
         runCurrent()
         video.reports(TimeControl.PLAYING)
         runCurrent()
+        video.reports(TimeControl.WAITING)
+        runCurrent()
         video.position = 119.8
         video.listener?.ended()
         runCurrent()
         assertEquals(PlayerState.Idle, player.state)
 
+        video.pause()
         player.togglePause()
         video.reports(TimeControl.PLAYING)
         assertEquals(PlayerState.Playing, player.state)
