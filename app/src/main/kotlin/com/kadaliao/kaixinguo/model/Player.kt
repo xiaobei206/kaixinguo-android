@@ -237,6 +237,8 @@ class Player internal constructor(
     var sourceBitrate by mutableStateOf(0L)
         private set
     private var decoderFallbackTried = false
+    /** A decoder-only quality override for this episode; never persists as the user's preference. */
+    private var decoderFallbackQuality: Int? = null
 
     /** The definition the viewer picked, which later episodes keep to as near as they can; null for the best. */
     var preferredQuality by mutableStateOf<Int?>(null)
@@ -272,6 +274,7 @@ class Player internal constructor(
     private var episodeID = "" // the episode the video plays
     private val futures = LinkedHashMap<String, Future>()
     private var prefetchJob: Job? = null
+    private var prewarmNeedsResume = false
     private data class PreparedTransition(
         val seriesID: String,
         val episodeNumber: Int,
@@ -384,7 +387,10 @@ class Player internal constructor(
         prefetchJob?.cancel()
         prefetchJob = null
         gen++
-        if (seriesID != this.seriesID || n != number) decoderFallbackTried = false
+        if (seriesID != this.seriesID || n != number) {
+            decoderFallbackTried = false
+            decoderFallbackQuality = null
+        }
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
         this.seriesID = seriesID
         number = n
@@ -489,7 +495,8 @@ class Player internal constructor(
      */
     private fun makeItem(r: PlaybackResult, sp: SeriesPage, ep: Episode): VideoItem {
         val pb = r.playback
-        val s = pickStream(pb.streams, preferredQuality) ?: throw AppError("这一集没有可以播放的视频")
+        val targetQuality = decoderFallbackQuality ?: preferredQuality
+        val s = pickStream(pb.streams, targetQuality) ?: throw AppError("这一集没有可以播放的视频")
         if (s.hls || s.dash || pb.audioUrl.isNotEmpty()) throw AppError("暂不支持这种视频格式")
         var key: ByteArray? = null
         if (pb.protected || s.protected) {
@@ -500,7 +507,7 @@ class Player internal constructor(
         val sources = mutableListOf(s.url.trim())
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
         val warmedEntry = prefetchedStreams.remove(ep.id)
-        val warmed = warmedEntry?.takeIf { it.result === r && it.quality == preferredQuality }
+        val warmed = warmedEntry?.takeIf { it.result === r && it.quality == targetQuality }
         val cacheId = "${sp.id}|${ep.id}|${lines(s)}|${s.codec}|${s.width}x${s.height}|${s.bitrate}"
         val reusableWarm = warmed?.takeIf { streams.isRegistered(it.uri) }
         val uri = reusableWarm?.uri ?: streams.register(sources, key, cacheId)
@@ -584,14 +591,17 @@ class Player internal constructor(
         prewarmEpisodes = emptyList()
         val sp = page
         if (!app.playbackLab.config.prewarmEnabled) {
+            prewarmNeedsResume = false
             prewarmStatus = "自动预热已关闭"
             if (sp != null && state == PlayerState.Playing && !paused && isPresented) startTransitionWatcher(sp)
             return
         }
         if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
+            prewarmNeedsResume = false
             prefetch(sp)
             startTransitionWatcher(sp)
         } else {
+            prewarmNeedsResume = true
             prewarmStatus = "设置已保存，等待播放稳定"
         }
     }
@@ -628,10 +638,12 @@ class Player internal constructor(
 
     /** Plays the episode on in the definition nearest q, and the episodes after in it too. */
     fun chooseQuality(q: Int) {
+        val mustRestart = q != quality || decoderFallbackQuality != null
         decoderFallbackTried = false
+        decoderFallbackQuality = null
         preferredQuality = q
         val id = seriesID ?: return
-        if (q == quality || !(state == PlayerState.Playing || state == PlayerState.Buffering)) return
+        if (!mustRestart || !(state == PlayerState.Playing || state == PlayerState.Buffering)) return
         val t = video.position
         play(id, number, if (t.isFinite()) t else 0.0)
     }
@@ -704,6 +716,9 @@ class Player internal constructor(
         isPresented = false
         if (inPictureInPicture) return
         clearTransitionState()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        dropDanmaku()
         video.pause()
         if (state == PlayerState.Resolving || state == PlayerState.ResettingDevice) {
             gen++
@@ -842,10 +857,12 @@ class Player internal constructor(
         val sp = page ?: return
         when (status) {
             TimeControl.PLAYING -> {
-                val resumedPendingPrewarm = prewarmStatus == "播放已暂停，等待恢复"
                 val transitionedToPlaying = state != PlayerState.Playing
                 if (transitionedToPlaying) state = PlayerState.Playing
-                if (transitionedToPlaying || resumedPendingPrewarm) prefetch(sp)
+                if (transitionedToPlaying || prewarmNeedsResume) {
+                    prewarmNeedsResume = false
+                    prefetch(sp)
+                }
                 startTransitionWatcher(sp)
             }
             TimeControl.WAITING -> if (state == PlayerState.Playing) {
@@ -853,6 +870,7 @@ class Player internal constructor(
                 if (prefetchJob?.isActive == true) {
                     prefetchJob?.cancel()
                     prefetchJob = null
+                    prewarmNeedsResume = true
                     prewarmStatus = "当前播放缓冲，预热暂缓"
                 }
             }
@@ -861,6 +879,7 @@ class Player internal constructor(
                 if (prefetchJob?.isActive == true) {
                     prefetchJob?.cancel()
                     prefetchJob = null
+                    prewarmNeedsResume = true
                     prewarmStatus = "播放已暂停，等待恢复"
                 }
             }
@@ -878,6 +897,14 @@ class Player internal constructor(
         ticker = app.scope.launch {
             while (isActive) {
                 delay(3000)
+                val staleQueued = queuedTransition?.takeIf { expired(it.result.playback) }
+                val staleStandby = standbyTransition?.takeIf { expired(it.result.playback) }
+                if (staleQueued != null || staleStandby != null) {
+                    clearTransitionState("下集预备链接已过期，等待重新准备")
+                    page?.let { sp ->
+                        if (state == PlayerState.Playing && !paused && isPresented) startTransitionWatcher(sp)
+                    }
+                }
                 progress()
             }
         }
@@ -898,13 +925,14 @@ class Player internal constructor(
                 val current = video.position
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
-                preferredQuality = lower
+                decoderFallbackQuality = lower
                 SdkDiagnostics.record("playback decoder fallback: ${quality}p -> ${lower}p; ${details?.errorCodeName ?: message}")
                 debugLog { "decoder failed at ${quality}p; retrying at ${lower}p from ${resumeAt}s" }
                 play(id, number, resumeAt.coerceAtLeast(0.0))
                 return
             }
         }
+        clearTransitionState("当前播放失败，已取消下集衔接")
         val failure = details?.let {
             PlaybackFailure.fromVideoError(it, episodeID, SdkDiagnostics.snapshot())
         } ?: PlaybackFailure.fallback(message, episodeID, SdkDiagnostics.snapshot())
@@ -1365,6 +1393,7 @@ class Player internal constructor(
         transitionWatchKey = null
         gen++
         decoderFallbackTried = false
+        decoderFallbackQuality = null
         lastTransitionWasAuto = isAuto
         if (seriesID != target.seriesID) wide = false
         seriesID = target.seriesID

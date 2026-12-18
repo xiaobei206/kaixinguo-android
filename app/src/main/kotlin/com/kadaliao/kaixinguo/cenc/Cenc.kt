@@ -199,13 +199,18 @@ internal class Sample(
 private const val MAX_MOOV_SIZE_BYTES = 64L * 1024L * 1024L
 private const val MAX_AUX_SIZE_BYTES = 64L * 1024L * 1024L
 private const val MAX_SAMPLE_COUNT = 500_000L
+private const val MAX_TOP_LEVEL_BOXES = 100_000
 
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
     if (total < 8L) throw CencException("cenc: file too small")
     val probe = 64L shl 10
     val head = fetch.read(0, minOf(probe, total))
     var off = 0L
+    var boxes = 0
     while (off <= total - 8L) {
+        if (boxes >= MAX_TOP_LEVEL_BOXES) {
+            throw CencException("cenc: too many top-level boxes without moov")
+        }
         val hdr = if (off <= head.size.toLong() - 16L) {
             head.copyOfRange(off.toInt(), off.toInt() + 16)
         } else {
@@ -237,6 +242,7 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
             return off to moov
         }
         off += size
+        boxes++
     }
     throw CencException("cenc: no moov box")
 }
@@ -250,7 +256,7 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
 internal fun findMoovUnknownLength(fetch: Fetch): Pair<Long, ByteArray> {
     var off = 0L
     var boxes = 0
-    while (boxes < 100_000) {
+    while (boxes < MAX_TOP_LEVEL_BOXES) {
         val hdr = fetch.read(off, 16)
         if (hdr.size < 8) throw CencException("cenc: short top-level box header at $off")
         var size = be32(hdr, 0)
@@ -603,6 +609,28 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
     }
 }
 
+/** Checks that clear/encrypted subsample pairs stay within their declared sample. */
+internal fun validateSubsampleLengths(sampleSize: Long, subs: LongArray) {
+    if (sampleSize < 0L || subs.size % 2 != 0) {
+        throw CencException("cenc: malformed subsample lengths")
+    }
+    var covered = 0L
+    var index = 0
+    while (index < subs.size) {
+        val clearLength = subs[index]
+        val encryptedLength = subs[index + 1]
+        if (clearLength < 0L || encryptedLength < 0L ||
+            covered > sampleSize ||
+            clearLength > sampleSize - covered ||
+            encryptedLength > sampleSize - covered - clearLength
+        ) {
+            throw CencException("cenc: subsamples exceed sample size")
+        }
+        covered += clearLength + encryptedLength
+        index += 2
+    }
+}
+
 /** Places the track's samples in the file from its chunks. */
 private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
     if (stsc.isEmpty() || stsc.size % 2 != 0 || t.offsets.isEmpty()) {
@@ -646,7 +674,9 @@ private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
                 if (sampleSize < 0L || offset > Long.MAX_VALUE - sampleSize) {
                     throw CencException("cenc: sample offset overflow")
                 }
-                out += Sample(offset, sampleSize, t.ivs[sampleIndex], t.subs[sampleIndex])
+                val subsamples = t.subs[sampleIndex]
+                if (subsamples != null) validateSubsampleLengths(sampleSize, subsamples)
+                out += Sample(offset, sampleSize, t.ivs[sampleIndex], subsamples)
                 offset += sampleSize
                 sampleIndex++
                 inChunk++

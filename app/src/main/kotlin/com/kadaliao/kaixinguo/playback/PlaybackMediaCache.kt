@@ -125,7 +125,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val appContext = context.applicationContext
     private val diskDirectory = File(appContext.cacheDir, "playback-media")
     private val memoryLock = Any()
-    private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
+    private val chunks = HashMap<ChunkKey, RamChunk>(32)
     private val priorityBuckets = Array(5) { LinkedHashSet<ChunkKey>() }
     private val chunkKeysByUri = HashMap<String, HashSet<ChunkKey>>()
     private val activeBands = HashMap<String, Long>()
@@ -315,6 +315,25 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             }
             return true
         }
+    }
+
+    /** Returns the contiguous prefix in RAM without touching the eviction policy. */
+    fun contiguousCachedBytesInMemory(uri: String, position: Long, maxBytes: Long): Long {
+        if (maxBytes <= 0L || position < 0L || maxBytes > Long.MAX_VALUE - position) return 0L
+        var copied = 0L
+        synchronized(memoryLock) {
+            var at = position
+            while (copied < maxBytes) {
+                val chunk = chunks[ChunkKey(uri, at / RAM_CHUNK_BYTES)] ?: break
+                val chunkOffset = (at % RAM_CHUNK_BYTES).toInt()
+                val nextGap = chunk.valid.nextClearBit(chunkOffset)
+                val count = minOf(maxBytes - copied, (nextGap - chunkOffset).toLong())
+                if (count <= 0L) break
+                copied += count
+                at += count
+            }
+        }
+        return copied
     }
 
     fun noteNetworkTrouble() {

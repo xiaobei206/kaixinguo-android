@@ -238,7 +238,7 @@ fun PlayerScreen(inPip: Boolean) {
     // The little window shows the video as it is, and the dimming doesn't come back with the screen.
     LaunchedEffect(inPip) { if (inPip) hud.brightness = 1f }
     // A new episode starts with the controls available; playback will hide them after a short idle period.
-    LaunchedEffect(player.number) {
+    LaunchedEffect(player.seriesID, player.number) {
         val suppress = player.lastTransitionWasAuto && model.playbackLab.config.suppressControlsOnAutoNext
         hud.controlsVisible = if (suppress && !hud.controlsPinned && !hud.tvHandoffDialogVisible) false else true
         hud.controlsPinned = hud.tvHandoffDialogVisible
@@ -904,7 +904,7 @@ private fun requestSeekPreviewFrame(hud: PlayerHud, scope: CoroutineScope) {
         }
         val surface = hud.surfaceView ?: return@launch
         if (!surface.isAttachedToWindow || surface.width <= 0 || surface.height <= 0) return@launch
-        val holderSurface = surface.holder.surface
+        val holderSurface = surface.holder?.surface ?: return@launch
         if (!holderSurface.isValid) return@launch
         val aspect = surface.width.toFloat() / surface.height.toFloat()
         val bitmapWidth = if (aspect >= 1f) 320 else (320 * aspect).roundToInt().coerceAtLeast(1)
@@ -1167,14 +1167,14 @@ private fun ClockBatteryPill() {
     Row(
         Modifier.clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.58f))
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .padding(horizontal = 9.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             currentTime,
             color = Color.White,
-            fontSize = 18.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )

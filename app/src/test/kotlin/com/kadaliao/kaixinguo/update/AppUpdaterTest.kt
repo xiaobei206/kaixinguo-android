@@ -70,6 +70,42 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun releaseSelectionSkipsStableReleaseWithoutUpdateMetadataAsset() {
+        val releases = org.json.JSONArray()
+            .put(
+                org.json.JSONObject()
+                    .put("tag_name", "v0.4.99")
+                    .put("draft", false)
+                    .put("prerelease", false)
+                    .put("published_at", "2026-12-18T10:00:00Z")
+                    .put(
+                        "assets",
+                        org.json.JSONArray().put(
+                            org.json.JSONObject()
+                                .put("name", "kaixinguo-android-0.4.99-arm64-v8a.apk")
+                                .put("browser_download_url", "https://example.invalid/app.apk"),
+                        ),
+                    ),
+            )
+            .put(
+                org.json.JSONObject()
+                    .put("tag_name", "v0.4.90")
+                    .put("draft", false)
+                    .put("prerelease", false)
+                    .put("published_at", "2026-12-18T09:00:00Z")
+                    .put(
+                        "assets",
+                        org.json.JSONArray().put(
+                            org.json.JSONObject()
+                                .put("name", "kaixinguo-android-update.json")
+                                .put("browser_download_url", "https://example.invalid/update.json"),
+                        ),
+                    ),
+            )
+        assertEquals("v0.4.90", AppUpdater.highestStableRelease(releases)?.optString("tag_name"))
+    }
+
+    @Test
     fun releaseVersionComparisonUsesNumericSegments() {
         assertEquals(1, AppUpdater.compareReleaseVersions("v0.4.30", "v0.4.29"))
         assertEquals(-1, AppUpdater.compareReleaseVersions("v0.10.0", "v0.11.0"))

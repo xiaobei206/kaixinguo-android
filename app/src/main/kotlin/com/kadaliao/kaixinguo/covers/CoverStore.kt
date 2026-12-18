@@ -81,11 +81,20 @@ class CoverStore(private val dir: File) {
     }
     private val savesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
 
+    @Suppress("DEPRECATION")
     fun trimMemory(level: Int) {
-        when {
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE -> memory.evictAll()
-            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
+        when (level) {
+            android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> Unit
+            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
                 memory.trimToSize(memory.size() / 2)
+            android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE ->
+                memory.trimToSize(memory.size() / 4)
+            else -> if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+                memory.evictAll()
+            }
         }
     }
 
@@ -209,7 +218,7 @@ class CoverStore(private val dir: File) {
     }
 
     private fun save(img: Bitmap, path: File) {
-        val tmp = File(path.path + ".tmp")
+        val tmp = File(path.parentFile, "${path.name}.${java.util.UUID.randomUUID()}.tmp")
         try {
             val compressed = FileOutputStream(tmp).use {
                 img.compress(Bitmap.CompressFormat.JPEG, 85, it)
@@ -228,6 +237,10 @@ class CoverStore(private val dir: File) {
     }
 
     private fun pruneDiskCache() {
+        val now = System.currentTimeMillis()
+        dir.listFiles { f ->
+            f.isFile && f.extension == "tmp" && now - f.lastModified() > 10 * 60_000L
+        }.orEmpty().forEach { it.delete() }
         val files = dir.listFiles { f -> f.isFile && f.extension == "jpg" }.orEmpty()
         var total = files.sumOf { it.length() }
         if (total <= MAX_DISK_BYTES) return

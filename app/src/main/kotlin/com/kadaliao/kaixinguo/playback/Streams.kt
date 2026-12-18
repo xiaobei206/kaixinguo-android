@@ -70,7 +70,7 @@ class StreamRegistry(
                 )
             }
             while (streams.size > 64) {
-                val oldest = streams.keys.first()
+                val oldest = streams.keys.firstOrNull { it != uri } ?: break
                 streams.remove(oldest)
                 mediaCache.forgetStream(oldest)
             }
@@ -203,22 +203,29 @@ class StreamSource(
         if (diskHasAll && ramHasAll) return 0L
         if (!diskUsable && mediaCache.isRangeFullyCachedInMemory(cacheKey, 0L, count)) return 0L
 
+        val startOffset = if (!diskUsable && storeInRam) {
+            mediaCache.contiguousCachedBytesInMemory(cacheKey, 0L, count)
+        } else 0L
+        if (startOffset >= count) return 0L
+
         val ds = http.createDataSource()
-        var total = 0L
+        var offset = startOffset
+        var fetched = 0L
         try {
-            ds.open(DataSpec.Builder().setUri(source).setPosition(0).setLength(count).build())
+            ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count - offset).build())
             val buffer = ByteArray(64 shl 10)
-            while (total < count) {
+            while (offset < count) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("媒体预取已取消")
-                val n = ds.read(buffer, 0, minOf(buffer.size.toLong(), count - total).toInt())
+                val n = ds.read(buffer, 0, minOf(buffer.size.toLong(), count - offset).toInt())
                 if (n == C.RESULT_END_OF_INPUT) break
                 if (n <= 0) continue
-                val retained = if (storeInRam) mediaCache.storeMemory(cacheKey, total, buffer, 0, n, priority) else n
-                total += n
+                val retained = if (storeInRam) mediaCache.storeMemory(cacheKey, offset, buffer, 0, n, priority) else n
+                offset += n
+                fetched += n
                 if ((!storeInRam || retained < n) && !mediaCache.canUseDiskCache()) break
             }
-            mediaCache.recordPrefetchedBytes(total)
-            return total
+            mediaCache.recordPrefetchedBytes(fetched)
+            return fetched
         } catch (e: IOException) {
             if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
             throw e
@@ -259,14 +266,16 @@ class StreamSource(
 }
 
 /** A partial response's Content-Length is segment length, not whole-file length. */
+private val contentRangeRegex = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""")
+
 private fun totalSize(headers: Map<String, List<String>>): Long? {
     val contentRange = headers.entries
-        .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+        .firstOrNull { entry -> (entry.key as String?)?.equals("Content-Range", ignoreCase = true) == true }
         ?.value?.firstOrNull()
         ?.trim()
         ?: return null
     // Accept only a satisfied byte range with a concrete total; "bytes */123456" is not enough.
-    val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
+    val match = contentRangeRegex.matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
 

@@ -38,7 +38,7 @@ class JSONFile<T : Any>(
      * app opens clean rather than refusing to open.
      */
     fun load(): T? = try {
-        decode(file.readText())
+        decode(file.readText(Charsets.UTF_8))
     } catch (e: Exception) {
         null
     }
@@ -70,7 +70,7 @@ class JSONFile<T : Any>(
             // Written beside the file and moved over it, so a crash halfway
             // through cannot leave half a file behind.
             FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray())
+                out.write(text.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             try {

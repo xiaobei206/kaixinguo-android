@@ -91,7 +91,7 @@ class PhoneDiagnosticReceiver(context: Context) {
         ArrayBlockingQueue(16),
         { task -> Thread(task, "kaixinguo-diagnostic-client").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy(),
-    )
+    ).apply { allowCoreThreadTimeOut(true) }
     private val started = AtomicBoolean(false)
     private val lifecycleLock = Any()
     @Volatile private var server: ServerSocket? = null
@@ -151,7 +151,7 @@ class PhoneDiagnosticReceiver(context: Context) {
         runCatching { oldServer?.close() }
         onReceived = null
         acceptExecutor.shutdownNow()
-        clientExecutor.shutdownNow()
+        clientExecutor.shutdown()
     }
 
     private fun registerService(port: Int) {

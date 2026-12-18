@@ -601,8 +601,18 @@ class TvDiscovery(context: Context) {
                     val mergedModel = probed.model.ifBlank { initial.model }
                     val mergedShortCode = probed.shortCode.ifBlank { initial.shortCode }
                     val mergedAppName = probed.appName.ifBlank { initial.appName }
+                    val initialWasFallbackServiceName =
+                        initial.model.isBlank() && !initial.infoHydrated &&
+                            (initial.displayName == initial.serviceName ||
+                                initial.displayName.startsWith("开心果 (") ||
+                                initial.displayName.startsWith("贝小果 ("))
+                    val fallbackLabel = if (initialWasFallbackServiceName && mergedModel.isNotBlank()) {
+                        ""
+                    } else {
+                        initial.displayName
+                    }
                     val mergedDisplayName = RelayDeviceNames.discoveredDisplayName(
-                        label = probed.displayName.ifBlank { initial.displayName },
+                        label = probed.displayName.ifBlank { fallbackLabel },
                         manufacturer = mergedManufacturer,
                         model = mergedModel,
                         isPhone = mergedType != "tv",

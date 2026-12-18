@@ -83,9 +83,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val handoffTimeFormatter = DateTimeFormatter
-    .ofPattern("MM-dd HH:mm", Locale.getDefault())
-    .withZone(ZoneId.systemDefault())
+private fun formatHandoffTime(timestampMillis: Long): String =
+    DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.ofEpochMilli(timestampMillis))
 
 /** DiscoverScreen is the recommended series. */
 @Composable
@@ -249,6 +250,7 @@ fun HotView() {
 fun MineScreen() {
     val model = LocalModel.current
     val context = LocalContext.current
+    val applicationContext = context.applicationContext
     val activity = context as? MainActivity
     val watched = model.history.list.take(30)
     val saved = model.favorites.cards
@@ -385,7 +387,7 @@ fun MineScreen() {
                             )
                         }
                         Text(
-                            handoffTimeFormatter.format(Instant.ofEpochMilli(result.completedAt)),
+                            formatHandoffTime(result.completedAt),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -462,7 +464,7 @@ fun MineScreen() {
                     enabled = !resetInProgress,
                     onClick = {
                         if (!resetInProgress) {
-                            scope.launch {
+                            model.scope.launch {
                                 resetInProgress = true
                                 val result = try {
                                     Result.success(model.catalog.resetDevice())
@@ -477,7 +479,7 @@ fun MineScreen() {
                                 if (result.isSuccess) model.player.invalidatePlaybackCache()
                                 resetConfirmOpen = false
                                 android.widget.Toast.makeText(
-                                    context,
+                                    applicationContext,
                                     if (result.isSuccess) "匿名设备更换成功" else "更换失败，原身份已保留：" + (result.exceptionOrNull()?.message ?: "未知错误"),
                                     android.widget.Toast.LENGTH_LONG,
                                 ).show()

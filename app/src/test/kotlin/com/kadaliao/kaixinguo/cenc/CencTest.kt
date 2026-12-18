@@ -139,6 +139,36 @@ class TestFile(
 
 class CencTest {
     @Test
+    fun boundsKnownLengthTopLevelBoxScan() {
+        val boxCount = 100_001
+        val malformed = ByteArray(boxCount * 8)
+        val free = "free".toByteArray(Charsets.US_ASCII)
+        for (index in 0 until boxCount) {
+            val offset = index * 8
+            malformed[offset + 3] = 8
+            free.copyInto(malformed, offset + 4)
+        }
+        val fetch = Fetch { offset, count ->
+            val start = offset.coerceAtLeast(0L).coerceAtMost(malformed.size.toLong()).toInt()
+            val end = (offset + count).coerceAtMost(malformed.size.toLong()).toInt()
+            if (end <= start) ByteArray(0) else malformed.copyOfRange(start, end)
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(malformed.size.toLong(), fetch)
+        }
+    }
+
+    @Test
+    fun rejectsSubsampleLengthsThatExceedTheSample() {
+        assertThrows(CencException::class.java) {
+            validateSubsampleLengths(10L, longArrayOf(4L, 7L))
+        }
+        assertThrows(CencException::class.java) {
+            validateSubsampleLengths(10L, longArrayOf(5L, 2L, 4L, 0L))
+        }
+    }
+
+    @Test
     fun rejectsUnsignedStscChunkIndexInsteadOfTruncatingToInt() {
         val fixture = TestFile(Info.SENC)
         val malformed = fixture.file.copyOf()

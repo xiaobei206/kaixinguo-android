@@ -130,6 +130,16 @@ object AppUpdater {
             val release = releases.optJSONObject(index) ?: continue
             if (release.optBoolean("draft", true) || release.optBoolean("prerelease", true)) continue
             val version = parseReleaseVersion(release.optString("tag_name")) ?: continue
+            val assets = release.optJSONArray("assets")
+            if (assets != null) {
+                val hasMetadata = (0 until assets.length()).any { i ->
+                    val asset = assets.optJSONObject(i)
+                    val name = asset?.optString("name").orEmpty()
+                    val url = asset?.optString("browser_download_url").orEmpty()
+                    name.endsWith("-update.json") && url.startsWith("https://")
+                }
+                if (!hasMetadata) continue
+            }
             candidates += release to version
         }
         return candidates.maxWithOrNull { left, right ->
@@ -320,6 +330,8 @@ object AppUpdater {
         liveInstallConfirmationIntents.remove(sessionId)
         context.getSharedPreferences(INSTALL_STATUS_PREFS, Context.MODE_PRIVATE).edit()
             .remove(installConfirmationPreferenceKey(sessionId))
+            .remove("status_$sessionId")
+            .remove("message_$sessionId")
             .commit()
         runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
             .onFailure { Log.w(TAG, "Could not abandon previous install session $sessionId", it) }
