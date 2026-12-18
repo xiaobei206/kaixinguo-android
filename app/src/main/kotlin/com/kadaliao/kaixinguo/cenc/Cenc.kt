@@ -565,7 +565,6 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
     val n = t.sizes.size
     val saizDefault = t.saizDefault
     val saizSizes = t.saizSizes
-    val ivSize = t.ivSize
     if (t.saizSampleCount != n.toLong()) {
         throw CencException("cenc: saiz sample count does not match stsz")
     }

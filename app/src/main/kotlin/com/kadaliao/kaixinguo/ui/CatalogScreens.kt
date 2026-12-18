@@ -464,25 +464,28 @@ fun MineScreen() {
                     enabled = !resetInProgress,
                     onClick = {
                         if (!resetInProgress) {
+                            // Set synchronously before launch so a rapid second tap sees the guard.
+                            resetInProgress = true
                             model.scope.launch {
-                                resetInProgress = true
-                                val result = try {
-                                    Result.success(model.catalog.resetDevice())
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    Result.failure(e)
+                                try {
+                                    val result = try {
+                                        Result.success(model.catalog.resetDevice())
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Result.failure(e)
+                                    }
+                                    com.kadaliao.kaixinguo.model.SdkDiagnostics.recordManualReset(result.isSuccess)
+                                    if (result.isSuccess) model.player.invalidatePlaybackCache()
+                                    android.widget.Toast.makeText(
+                                        applicationContext,
+                                        if (result.isSuccess) "匿名设备更换成功" else "更换失败，原身份已保留：" + (result.exceptionOrNull()?.message ?: "未知错误"),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
                                 } finally {
                                     resetInProgress = false
+                                    resetConfirmOpen = false
                                 }
-                                com.kadaliao.kaixinguo.model.SdkDiagnostics.recordManualReset(result.isSuccess)
-                                if (result.isSuccess) model.player.invalidatePlaybackCache()
-                                resetConfirmOpen = false
-                                android.widget.Toast.makeText(
-                                    applicationContext,
-                                    if (result.isSuccess) "匿名设备更换成功" else "更换失败，原身份已保留：" + (result.exceptionOrNull()?.message ?: "未知错误"),
-                                    android.widget.Toast.LENGTH_LONG,
-                                ).show()
                             }
                         }
                     },

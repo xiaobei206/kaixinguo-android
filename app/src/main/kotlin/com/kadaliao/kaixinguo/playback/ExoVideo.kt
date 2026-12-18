@@ -137,7 +137,9 @@ class ExoVideo(
                 }
                 PlaybackDiagnostics.recordEvent("ExoPlayer[slot=" + slot + "] playbackState=" + stateLabel(playbackState) +
                     "；position=" + player.currentPosition + "ms；buffered=" + player.bufferedPosition + "ms")
-                if (playbackState == Player.STATE_ENDED && player.currentMediaItemIndex >= player.mediaItemCount - 1) listener?.ended()
+                if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0 &&
+                    player.currentMediaItemIndex >= player.mediaItemCount - 1
+                ) listener?.ended()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {

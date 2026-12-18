@@ -9,6 +9,8 @@ import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -213,6 +215,7 @@ object AppUpdater {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    @OptIn(InternalCoroutinesApi::class)
     suspend fun download(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File =
         withContext(Dispatchers.IO) {
             val apkName = validateApkName(info.apkName)
@@ -229,20 +232,29 @@ object AppUpdater {
             for ((index, address) in urls.withIndex()) {
                 partial.delete()
                 var connection: HttpURLConnection? = null
+                var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
                 try {
-                    connection = (URL(address).openConnection() as HttpURLConnection).apply {
+                    val activeConnection = (URL(address).openConnection() as HttpURLConnection).apply {
                         connectTimeout = CONNECT_TIMEOUT_MS
                         readTimeout = READ_TIMEOUT_MS
                         instanceFollowRedirects = true
                         setRequestProperty("User-Agent", "Kaixinguo-Android")
                         setRequestProperty("Accept", "application/octet-stream")
                     }
-                    connection.connect()
-                    if (connection.responseCode !in 200..299) error("下载失败：HTTP ${connection.responseCode}")
-                    val total = connection.contentLengthLong
+                    connection = activeConnection
+                    // Use the on-cancelling callback: normal completion handlers cannot interrupt a blocked read.
+                    cancelHandle = coroutineContext[Job]?.invokeOnCompletion(
+                        onCancelling = true,
+                        invokeImmediately = true,
+                    ) { cause ->
+                        if (cause != null) runCatching { activeConnection.disconnect() }
+                    }
+                    activeConnection.connect()
+                    if (activeConnection.responseCode !in 200..299) error("下载失败：HTTP ${activeConnection.responseCode}")
+                    val total = activeConnection.contentLengthLong
                     check(total <= MAX_APK_BYTES) { "安装包体积异常（超过 200 MiB）" }
                     var received = 0L
-                    connection.inputStream.use { input ->
+                    activeConnection.inputStream.use { input ->
                         partial.outputStream().buffered().use { output ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
@@ -275,6 +287,7 @@ object AppUpdater {
                     lastFailure = e
                     if (index < urls.lastIndex) onProgress(0)
                 } finally {
+                    cancelHandle?.dispose()
                     connection?.disconnect()
                 }
             }
@@ -332,7 +345,7 @@ object AppUpdater {
             .remove(installConfirmationPreferenceKey(sessionId))
             .remove("status_$sessionId")
             .remove("message_$sessionId")
-            .commit()
+            .apply()
         runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
             .onFailure { Log.w(TAG, "Could not abandon previous install session $sessionId", it) }
     }

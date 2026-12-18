@@ -47,6 +47,21 @@ class PhoneHandoffProtocolTest {
     }
 
     @Test
+    fun rejectsControlCharactersInTransferIds() {
+        val badProbe = JSONObject()
+            .put("protocol", 1)
+            .put("type", "device_info")
+            .put("transferId", "probe\u0001id")
+            .toString()
+        assertNull(parsePhoneDeviceInfoRequest(badProbe))
+
+        val badPlay = JSONObject(body(target = deviceId))
+            .put("transferId", "transfer\n1")
+            .toString()
+        assertNull(parsePhoneHandoffRequest(badPlay, deviceId))
+    }
+
+    @Test
     fun mapsRedmiCertificationCodesToReadableMarketNames() {
         assertEquals("Redmi K50", RelayDeviceNames.readableModelName("Xiaomi 22041211AC"))
         assertEquals("REDMI K80 Pro ALSC", RelayDeviceNames.readableModelName("24127RK2CC"))

@@ -58,8 +58,12 @@ internal fun parsePhoneDeviceInfoRequest(raw: String): PhoneHandoffDeviceInfoReq
     if (json.optInt("protocol", -1) != PHONE_HANDOFF_PROTOCOL || json.optString("type") != "device_info") {
         return null
     }
-    val transferId = json.optString("transferId").trim()
-    if (transferId.isEmpty() || transferId.length > 80) return null
+    val rawTransferId = json.optString("transferId")
+    if (rawTransferId.isEmpty() || rawTransferId.length > 80 ||
+        rawTransferId.any { Character.isISOControl(it) }
+    ) return null
+    val transferId = rawTransferId.trim()
+    if (transferId.isEmpty()) return null
     return PhoneHandoffDeviceInfoRequest(transferId)
 }
 
@@ -69,14 +73,18 @@ internal fun parsePhoneHandoffRequest(raw: String, expectedDeviceId: String): Ph
         return null
     }
     val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-    val transferId = json.optString("transferId").trim()
+    val rawTransferId = json.optString("transferId")
+    if (rawTransferId.isEmpty() || rawTransferId.length > 80 ||
+        rawTransferId.any { Character.isISOControl(it) }
+    ) return null
+    val transferId = rawTransferId.trim()
     val targetDeviceId = json.optString("targetDeviceId").trim()
     val seriesId = json.optString("seriesId").trim()
     val episode = json.optInt("episode", -1)
     val positionMs = json.optLong("positionMs", -1L)
     if (json.optInt("protocol", -1) != PHONE_HANDOFF_PROTOCOL ||
         json.optString("type") != "play" ||
-        transferId.isEmpty() || transferId.length > 80 ||
+        transferId.isEmpty() ||
         targetDeviceId != expectedDeviceId ||
         seriesId.isEmpty() || seriesId.length > 256 ||
         seriesId.any { Character.isISOControl(it) } ||
@@ -217,25 +225,27 @@ class PhoneHandoffReceiver(context: Context) {
     }
 
     fun stop(cancelReason: String = "$displayName 已退到后台，接力已中止") {
-        val (oldRegistration, oldServer) = synchronized(lifecycleLock) {
+        val (oldRegistration, oldServer, waiting) = synchronized(lifecycleLock) {
             started.set(false)
-            val current = registration to server
+            val currentRegistration = registration
+            val currentServer = server
             registration = null
             server = null
-            current
+            onPlay = null
+            onFailure = null
+            // Admission and draining share this lock, so no callback can be inserted behind the drain.
+            val drained = pendingReplies.entries.mapNotNull { (transferId, replyCallback) ->
+                if (pendingReplies.remove(transferId, replyCallback)) transferId to replyCallback else null
+            }
+            Triple(currentRegistration, currentServer, drained)
         }
         oldRegistration?.let { listener -> runCatching { nsd.unregisterService(listener) } }
         runCatching { oldServer?.close() }
-        // Wake requests waiting for player confirmation before closing their worker executor.
-        pendingReplies.entries.toList().forEach { (transferId, replyCallback) ->
-            if (pendingReplies.remove(transferId, replyCallback)) {
-                runCatching {
-                    replyCallback(PhoneHandoffReply(transferId, false, cancelReason, state = "cancelled"))
-                }
+        waiting.forEach { (transferId, replyCallback) ->
+            runCatching {
+                replyCallback(PhoneHandoffReply(transferId, false, cancelReason, state = "cancelled"))
             }
         }
-        onPlay = null
-        onFailure = null
         acceptExecutor.shutdownNow()
         // Keep handleClient workers alive long enough to write a cancelled acknowledgement.
         clientExecutor.shutdown()
@@ -324,14 +334,6 @@ class PhoneHandoffReceiver(context: Context) {
                     return
                 }
                 val request = parsed.copy(remoteHost = remoteHost)
-                val handler = onPlay
-                if (!started.get() || handler == null) {
-                    writePlayReply(
-                        client,
-                        PhoneHandoffReply(request.transferId, false, "接力接收已关闭", state = "rejected"),
-                    )
-                    return
-                }
                 if (claimTransfer(request.transferId)) {
                     writePlayReply(
                         client,
@@ -361,14 +363,23 @@ class PhoneHandoffReceiver(context: Context) {
                         latch.countDown()
                     }
                 }
-                pendingReplies[request.transferId] = callback
                 try {
-                    if (!started.get()) {
+                    // Serialize admission and pending registration with stop().
+                    val activeHandler = synchronized(lifecycleLock) {
+                        val currentHandler = onPlay
+                        if (!started.get() || currentHandler == null) {
+                            null
+                        } else {
+                            pendingReplies[request.transferId] = callback
+                            currentHandler
+                        }
+                    }
+                    if (activeHandler == null) {
                         callback(PhoneHandoffReply(
                             request.transferId, false, "$displayName 接力接收已关闭", state = "cancelled",
                         ))
                     } else {
-                        handler(request, callback)
+                        activeHandler(request, callback)
                     }
                     val finished = latch.await(37, TimeUnit.SECONDS)
                     val finalReply = if (finished) {

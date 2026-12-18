@@ -264,8 +264,10 @@ class MainActivity : ComponentActivity() {
     ) {
         val selfName = receiver.displayName
         runOnUiThread {
-            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                reply(PhoneHandoffReply(request.transferId, false, "$selfName 未在前台运行，接力已中止", state = "cancelled"))
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+                handoffReceiver !== receiver || !isHandoffReceiverEnabled()
+            ) {
+                reply(PhoneHandoffReply(request.transferId, false, "$selfName 未开启前台接力接收，接力已中止", state = "cancelled"))
                 return@runOnUiThread
             }
             val model = app.model
