@@ -258,6 +258,14 @@ fun PlayerScreen(inPip: Boolean) {
         if (picked != null) model.playSeason(picked.id) else if (resumeAfterSearch) video.play()
     }
 
+    LaunchedEffect(player.searchOverlayDismissGeneration) {
+        if (player.searchOverlayDismissGeneration > 0 && searching) {
+            // An incoming handoff replaces the old search target; don't resume the old player's item.
+            resumeAfterSearch = false
+            searching = false
+        }
+    }
+
     BackHandler(enabled = !inPip) { if (searching) closeSearch(null) else player.leave() }
     PlayerWindow(
         hideBars = landscape || inPip || (panel && !showTabletEpisodes),

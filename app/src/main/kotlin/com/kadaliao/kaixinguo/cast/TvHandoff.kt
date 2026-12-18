@@ -31,6 +31,15 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Avoid handing off a position at/past EOF where the peer can immediately enter STATE_ENDED. */
+internal fun clampHandoffPositionSeconds(positionSeconds: Double, durationSeconds: Double): Double {
+    if (!positionSeconds.isFinite() || positionSeconds <= 0.0) return 0.0
+    if (durationSeconds.isFinite() && durationSeconds > 2.0 && positionSeconds >= durationSeconds - 1.5) {
+        return (durationSeconds - 2.0).coerceAtLeast(0.0)
+    }
+    return positionSeconds
+}
+
 data class TvDevice(
     val deviceId: String,
     val displayName: String,

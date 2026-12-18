@@ -144,4 +144,13 @@ class PhoneHandoffProtocolTest {
         .put("episode", episode)
         .put("positionMs", positionMs)
         .toString()
+    @Test
+    fun clampsTailHandoffPositionAwayFromImmediateEof() {
+        assertEquals(0.0, clampHandoffPositionSeconds(Double.NaN, 120.0), 0.0)
+        assertEquals(42.5, clampHandoffPositionSeconds(42.5, 120.0), 0.001)
+        assertEquals(118.0, clampHandoffPositionSeconds(119.5, 120.0), 0.001)
+        assertEquals(118.0, clampHandoffPositionSeconds(125.0, 120.0), 0.001)
+        assertEquals(1.0, clampHandoffPositionSeconds(1.0, 1.5), 0.001)
+    }
+
 }

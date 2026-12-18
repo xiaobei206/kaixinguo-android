@@ -37,6 +37,7 @@ import com.kadaliao.kaixinguo.KaixinguoApplication
 import com.kadaliao.kaixinguo.cast.TvDevice
 import com.kadaliao.kaixinguo.cast.TvDiscovery
 import com.kadaliao.kaixinguo.cast.TvHandoffClient
+import com.kadaliao.kaixinguo.cast.clampHandoffPositionSeconds
 import com.kadaliao.kaixinguo.cast.TvHandoffException
 import com.kadaliao.kaixinguo.cast.TvHandoffPayload
 import com.kadaliao.kaixinguo.cast.TvHandoffResultRecord
@@ -106,8 +107,13 @@ fun TvHandoffButton(
         val selfType = RelayDeviceNames.currentDeviceType(context)
         if (player.isPresented && !id.isNullOrBlank() && player.number > 0) {
             val raw = player.video.position
-            val fallback = model.history.get(id)?.takeIf { it.episode == player.number && !it.finished }?.position ?: 0.0
-            val seconds = if (raw.isFinite() && raw >= 0.0) raw else fallback
+            val fallback = model.history.get(id)
+                ?.takeIf { it.episode == player.number && !it.finished }
+                ?.position
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?: 0.0
+            val rawSeconds = raw.takeIf { it.isFinite() && it > 0.0 } ?: fallback
+            val seconds = clampHandoffPositionSeconds(rawSeconds, player.video.duration)
             val title = player.page?.series?.title.orEmpty()
                 .ifBlank { model.history.get(id)?.title.orEmpty() }
             val snapshot = TvHandoffPayload(
@@ -177,6 +183,7 @@ fun TvHandoffButton(
                             items(devices, key = { it.key }) { device ->
                                 TextButton(
                                     onClick = {
+                                        if (sending) return@TextButton
                                         val payload = currentPayload()
                                         if (payload == null) {
                                             Toast.makeText(context, "请先播放一集，再发起接力", Toast.LENGTH_LONG).show()
@@ -274,6 +281,7 @@ fun TvHandoffButton(
                                             }
                                         }
                                     },
+                                    enabled = !sending,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Row(

@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * MainActivity is the app's one window. It opens `kaixinguo://` links,
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
     private val diagnosticPrefs by lazy { getSharedPreferences("diagnostic_receiver", Context.MODE_PRIVATE) }
     private var handoffReceiver: PhoneHandoffReceiver? = null
     private var incomingHandoffGeneration by mutableStateOf(0L)
+    private val activeIncomingHandoffToken = AtomicLong(-1L)
     private var backgroundAbortedHandoffToken: Long? = null
     private var handoffStopRecorded = false
     private val handoffPrefs by lazy { getSharedPreferences("phone_handoff_receiver", Context.MODE_PRIVATE) }
@@ -279,6 +281,8 @@ class MainActivity : ComponentActivity() {
             val payload = request.payload
             val handoffToken = ++incomingHandoffGeneration
             model.player.play(payload.seriesId, payload.episode, payload.positionMs / 1000.0)
+            activeIncomingHandoffToken.set(handoffToken)
+            model.player.dismissSearchOverlay()
             app.saveSession()
 
             model.scope.launch {
@@ -379,6 +383,7 @@ class MainActivity : ComponentActivity() {
                     if (!replied) {
                         sendOnce(PhoneHandoffReply(request.transferId, false, "$selfName 页面已关闭，接力已中止", state = "cancelled"))
                     }
+                    activeIncomingHandoffToken.compareAndSet(handoffToken, -1L)
                 }
             }
         }
@@ -439,6 +444,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        val interruptedIncomingHandoff = activeIncomingHandoffToken.get() == incomingHandoffGeneration
         backgroundAbortedHandoffToken = incomingHandoffGeneration
         handoffStopRecorded = true
         incomingHandoffGeneration++
@@ -453,7 +459,12 @@ class MainActivity : ComponentActivity() {
         // Leaving the app pauses the episode, unless picture in picture
         // shows it, or the screen merely went off.
         val interactive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
-        if (!isInPictureInPictureMode && interactive) model.player.leaveApp()
+        if (!isInPictureInPictureMode && interactive) {
+            model.player.leaveApp()
+        } else if (!isInPictureInPictureMode && interruptedIncomingHandoff) {
+            // Screen-off can cancel an in-flight inbound handoff while ExoPlayer has already started audio.
+            model.player.video.pause()
+        }
         app.saveSession()
         model.flush(timeoutMs = 250L) // bound lifecycle wait to avoid blocking the UI
     }
