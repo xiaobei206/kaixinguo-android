@@ -230,6 +230,7 @@ object AppUpdater {
             var lastFailure: Exception? = null
 
             for ((index, address) in urls.withIndex()) {
+                coroutineContext.ensureActive()
                 partial.delete()
                 var connection: HttpURLConnection? = null
                 var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
@@ -284,6 +285,8 @@ object AppUpdater {
                     throw e
                 } catch (e: Exception) {
                     partial.delete()
+                    // Disconnecting a canceled URL may surface as IOException instead of CancellationException.
+                    coroutineContext.ensureActive()
                     lastFailure = e
                     if (index < urls.lastIndex) onProgress(0)
                 } finally {
@@ -492,7 +495,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
     fun canInstallPackages(context: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
 
-    private fun readLimitedUtf8(connection: HttpURLConnection): String {
+    private suspend fun readLimitedUtf8(connection: HttpURLConnection): String {
         val declaredLength = connection.contentLengthLong
         check(declaredLength <= MAX_METADATA_BYTES.toLong()) { "更新元数据体积异常" }
         return connection.inputStream.use { input ->
@@ -500,6 +503,7 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
             val buffer = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                coroutineContext.ensureActive()
                 val count = input.read(buffer)
                 if (count < 0) break
                 total += count
@@ -510,7 +514,9 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
         }
     }
 
-    private fun getJsonArray(address: String): org.json.JSONArray {
+    @OptIn(InternalCoroutinesApi::class)
+    private suspend fun fetchMetadataUtf8(address: String): String {
+        coroutineContext.ensureActive()
         val connection = (URL(address).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -519,28 +525,28 @@ internal fun installStatusPendingIntentFlags(sdkInt: Int): Int {
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         }
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion(
+            onCancelling = true,
+            invokeImmediately = true,
+        ) { cause ->
+            if (cause != null) runCatching { connection.disconnect() }
+        }
         try {
             check(connection.responseCode in 200..299) { "GitHub 更新检查失败：HTTP ${connection.responseCode}" }
-            return org.json.JSONArray(readLimitedUtf8(connection))
+            return readLimitedUtf8(connection)
+        } catch (e: Exception) {
+            coroutineContext.ensureActive()
+            throw e
         } finally {
+            cancelHandle?.dispose()
             connection.disconnect()
         }
     }
 
-    private fun getJson(address: String): JSONObject {
-        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Kaixinguo-Android")
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-        }
-        try {
-            check(connection.responseCode in 200..299) { "GitHub 更新检查失败：HTTP ${connection.responseCode}" }
-            return JSONObject(readLimitedUtf8(connection))
-        } finally {
-            connection.disconnect()
-        }
-    }
+    private suspend fun getJsonArray(address: String): org.json.JSONArray =
+        org.json.JSONArray(fetchMetadataUtf8(address))
+
+    private suspend fun getJson(address: String): JSONObject =
+        JSONObject(fetchMetadataUtf8(address))
+
 }

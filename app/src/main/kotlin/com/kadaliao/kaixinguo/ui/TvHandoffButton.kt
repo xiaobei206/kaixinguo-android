@@ -45,6 +45,7 @@ import com.kadaliao.kaixinguo.cast.RelayDeviceNames
 import com.kadaliao.kaixinguo.cast.PhoneHandoffReceiver
 import androidx.compose.material.icons.filled.Tablet
 import com.kadaliao.kaixinguo.model.AppModel
+import com.kadaliao.kaixinguo.model.PlayerState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -112,7 +113,11 @@ fun TvHandoffButton(
                 ?.position
                 ?.takeIf { it.isFinite() && it > 0.0 }
                 ?: 0.0
-            val rawSeconds = raw.takeIf { it.isFinite() && it > 0.0 } ?: fallback
+            val rawSeconds = when {
+                raw.isFinite() && raw > 0.0 -> raw
+                raw.isFinite() && raw == 0.0 && player.video.hasItem && player.state == PlayerState.Playing -> 0.0
+                else -> fallback
+            }
             val seconds = clampHandoffPositionSeconds(rawSeconds, player.video.duration)
             val title = player.page?.series?.title.orEmpty()
                 .ifBlank { model.history.get(id)?.title.orEmpty() }
@@ -188,6 +193,7 @@ fun TvHandoffButton(
                                         if (payload == null) {
                                             Toast.makeText(context, "请先播放一集，再发起接力", Toast.LENGTH_LONG).show()
                                         } else {
+                                            error = ""
                                             sending = true
                                             scanning = false
                                             discovery.stop()
@@ -245,6 +251,8 @@ fun TvHandoffButton(
                                                         if (resumeOnFailure && isSameActiveEpisode()) player.video.play()
                                                         error = response.message
                                                     }
+                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                    throw e
                                                 } catch (e: TvHandoffException) {
                                                     val message = e.message ?: "交接失败"
                                                     TvHandoffResultRecord.save(

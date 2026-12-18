@@ -625,7 +625,7 @@ class Player internal constructor(
             return
         }
         val d = video.duration
-        if (d.isFinite() && video.position >= d - 0.5) {
+        if (episodeID.isEmpty() || (d.isFinite() && video.position >= d - 0.5)) {
             video.seek(0.0)
             start = 0.0
             initialEndRecovered = false
@@ -663,6 +663,7 @@ class Player internal constructor(
     }
 
     fun chooseSleep(s: Sleep) {
+        val wasEndOfEpisode = sleep == Sleep.EndOfEpisode
         sleep = s
         if (s == Sleep.EndOfEpisode) {
             clearTransitionState("定时关闭（播完本集），已取消下集衔接")
@@ -670,13 +671,20 @@ class Player internal constructor(
         sleepJob?.cancel()
         sleepJob = null
         sleepAt = null
-        val m = (s as? Sleep.Minutes)?.minutes ?: return
-        sleepAt = Instant.now().plusSeconds(m * 60L)
-        sleepJob = app.scope.launch {
-            delay(m * 60_000L)
-            video.pause()
-            sleep = Sleep.Off
-            sleepAt = null
+        val m = (s as? Sleep.Minutes)?.minutes
+        if (m != null) {
+            sleepAt = Instant.now().plusSeconds(m * 60L)
+            sleepJob = app.scope.launch {
+                delay(m * 60_000L)
+                video.pause()
+                sleep = Sleep.Off
+                sleepAt = null
+            }
+        }
+        if (wasEndOfEpisode && s != Sleep.EndOfEpisode &&
+            state == PlayerState.Playing && !paused && isPresented
+        ) {
+            page?.let(::startTransitionWatcher)
         }
     }
 
@@ -1126,6 +1134,9 @@ class Player internal constructor(
      * cannot accidentally reuse an old Future result.
      */
     private fun clearAllStreamCaches() {
+        futures.values.forEach { future ->
+            if (future.outcome == null) future.result.cancel()
+        }
         futures.clear()
         val uris = buildSet {
             prefetchedStreams.values.forEach { add(it.uri) }

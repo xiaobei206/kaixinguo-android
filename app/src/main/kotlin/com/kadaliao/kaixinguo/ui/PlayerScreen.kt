@@ -259,10 +259,13 @@ fun PlayerScreen(inPip: Boolean) {
     }
 
     LaunchedEffect(player.searchOverlayDismissGeneration) {
-        if (player.searchOverlayDismissGeneration > 0 && searching) {
-            // An incoming handoff replaces the old search target; don't resume the old player's item.
-            resumeAfterSearch = false
-            searching = false
+        if (player.searchOverlayDismissGeneration > 0) {
+            if (searching) {
+                // An incoming handoff replaces the old search target; don't resume the old player's item.
+                resumeAfterSearch = false
+                searching = false
+            }
+            showEpisodes = false
         }
     }
 

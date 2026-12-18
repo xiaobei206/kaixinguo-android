@@ -1,3 +1,13 @@
+## [0.4.92] - 2026-12-18
+
+### 接力生命周期与取消边界闭环
+- 入站接力在关闭接收开关或 Activity 停止时递增代次并原子撤销活动令牌；中断 Resolving/Buffering 时调用 Player.leave()，避免流地址稍后解析完成后黑屏起播。
+- 更新下载遇到断连异常后先检查协程取消状态，不再因取消慢源而尝试备用 APK 地址；GitHub Release API 和 update.json 元数据请求也使用取消断连守卫及有界、可取消的 UTF-8 读取。
+- 播放实验室取消“播完本集停止”后重新启用当前剧集衔接监听；更换匿名设备时取消未完成的旧身份解析 Deferred；片尾重播在 episodeID 为空或 duration 未知时仍从头恢复。
+- 接力发送保留正在播放的 00:00 位置、发送前清除旧错误、传播 CancellationException；PhoneHandoffReceiver 对异常/拒绝回执清洗 transferId，PlayerScreen 在收到入站接力时同时收起搜索和底部选集面板。
+- 首次 loadMore 被取消时恢复空列表可重试状态，并补充定时衔接恢复、取消初始加载、无效时长重播及 transferId 清洗回归测试。
+- 正式 Release 以 Android 单测、APK 构建、签名一致性及 SHA-256 校验通过为门槛；手机/电视真实双向接力仍需实机验证。
+
 ## [0.4.91] - 2026-12-18
 
 ### 双向接力片尾恢复与入站生命周期收口

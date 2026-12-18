@@ -153,4 +153,10 @@ class PhoneHandoffProtocolTest {
         assertEquals(1.0, clampHandoffPositionSeconds(1.0, 1.5), 0.001)
     }
 
+    @Test
+    fun sanitizesTransferIdsForRejectedReplies() {
+        assertEquals("transfer-1", sanitizeHandoffTransferId("\u0000 transfer\n-1\u0007"))
+        assertEquals(80, sanitizeHandoffTransferId("x".repeat(100)).length)
+    }
+
 }

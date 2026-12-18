@@ -128,6 +128,7 @@ class Feed(
         if (loading || (started && !stale && !more)) return
         if (error != null && System.nanoTime() - errorAt < 5_000_000_000L) return
         cancelScheduledRetry()
+        val wasStarted = started
         loading = true
         started = true
         val cursor = if (stale) "" else this.cursor
@@ -144,6 +145,7 @@ class Feed(
                 onPage?.invoke(p)
             } catch (e: CancellationException) {
                 loading = false
+                if (cards.isEmpty() && !wasStarted) started = false
                 throw e
             } catch (e: Exception) {
                 loading = false

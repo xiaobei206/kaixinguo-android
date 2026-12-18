@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private var incomingHandoffGeneration by mutableStateOf(0L)
     private val activeIncomingHandoffToken = AtomicLong(-1L)
     private var backgroundAbortedHandoffToken: Long? = null
+    private var disabledAbortedHandoffToken: Long? = null
     private var handoffStopRecorded = false
     private val handoffPrefs by lazy { getSharedPreferences("phone_handoff_receiver", Context.MODE_PRIVATE) }
     private val installStateReceiver = object : BroadcastReceiver() {
@@ -237,7 +238,20 @@ class MainActivity : ComponentActivity() {
 
     fun setHandoffReceiverEnabled(enabled: Boolean) {
         handoffPrefs.edit().putBoolean("enabled", enabled).apply()
-        if (enabled) startHandoffReceiverIfEnabled() else stopHandoffReceiver()
+        if (enabled) {
+            startHandoffReceiverIfEnabled()
+        } else {
+            val currentGen = incomingHandoffGeneration
+            val interruptedInbound = activeIncomingHandoffToken.compareAndSet(currentGen, -1L)
+            disabledAbortedHandoffToken = currentGen
+            incomingHandoffGeneration++
+            val label = handoffReceiver?.displayName ?: RelayDeviceNames.currentPhoneModel()
+            stopHandoffReceiver("$label 已关闭接力播放接收")
+            if (interruptedInbound) {
+                app.model?.player?.leave()
+                app.saveSession()
+            }
+        }
         Toast.makeText(
             this,
             if (enabled) "已开启接力播放接收（开心果前台运行时可被发现）" else "已关闭接力播放接收",
@@ -321,10 +335,10 @@ class MainActivity : ComponentActivity() {
 
                     val result = when {
                         !sameTarget -> {
-                            val msg = if (backgroundAbortedHandoffToken == handoffToken) {
-                                "$selfName 已退到后台，接力已中止"
-                            } else {
-                                "$selfName 的播放任务已被其他操作替代"
+                            val msg = when (handoffToken) {
+                                disabledAbortedHandoffToken -> "$selfName 已关闭接力播放接收"
+                                backgroundAbortedHandoffToken -> "$selfName 已退到后台，接力已中止"
+                                else -> "$selfName 的播放任务已被其他操作替代"
                             }
                             PhoneHandoffReply(request.transferId, false, msg, state = "cancelled")
                         }
@@ -389,9 +403,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun stopHandoffReceiver() {
-        handoffReceiver?.stop()
+    private fun stopHandoffReceiver(cancelReason: String? = null) {
+        val current = handoffReceiver
         handoffReceiver = null
+        if (current != null) {
+            if (cancelReason != null) current.stop(cancelReason) else current.stop()
+        }
     }
 
     private fun startDiagnosticReceiverIfEnabled() {
@@ -444,8 +461,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        val interruptedIncomingHandoff = activeIncomingHandoffToken.get() == incomingHandoffGeneration
-        backgroundAbortedHandoffToken = incomingHandoffGeneration
+        val currentGen = incomingHandoffGeneration
+        val interruptedIncomingHandoff = activeIncomingHandoffToken.compareAndSet(currentGen, -1L)
+        backgroundAbortedHandoffToken = currentGen
         handoffStopRecorded = true
         incomingHandoffGeneration++
         followUpScanJob?.cancel()
@@ -456,14 +474,12 @@ class MainActivity : ComponentActivity() {
         controller?.let { MediaController.releaseFuture(it) }
         controller = null
         val model = app.model ?: return
-        // Leaving the app pauses the episode, unless picture in picture
-        // shows it, or the screen merely went off.
         val interactive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
-        if (!isInPictureInPictureMode && interactive) {
+        if (interruptedIncomingHandoff && !isInPictureInPictureMode) {
+            // Cancel Resolving/Buffering inbound handoff completely so screen-off never starts audio later.
+            model.player.leave()
+        } else if (!isInPictureInPictureMode && interactive) {
             model.player.leaveApp()
-        } else if (!isInPictureInPictureMode && interruptedIncomingHandoff) {
-            // Screen-off can cancel an in-flight inbound handoff while ExoPlayer has already started audio.
-            model.player.video.pause()
         }
         app.saveSession()
         model.flush(timeoutMs = 250L) // bound lifecycle wait to avoid blocking the UI

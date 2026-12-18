@@ -644,10 +644,39 @@ class CatalogTest {
         runCurrent()
         assertEquals(PlayerState.Idle, player.state)
 
+        video.duration = Double.NaN // Some sources end slightly before the reported video duration.
         video.pause()
         player.togglePause()
+        assertEquals("ended() 清空 episodeID 后仍应从头重播", 0.0, video.position, 0.0)
         video.reports(TimeControl.PLAYING)
         assertEquals(PlayerState.Playing, player.state)
+    }
+
+    @Test
+    fun cancellingEndOfEpisodeSleepRestartsTransitionWatcher() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 2)
+        video.duration = 120.0
+        val model = testModel(backgroundScope, catalog, video)
+        model.updatePlaybackLabConfig(
+            model.playbackLab.config.copy(
+                transitionModeId = EpisodeTransitionMode.QUEUE.id,
+                queueLeadSeconds = 90,
+            ),
+        )
+        val player = model.player
+        player.play("1", 1)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+
+        player.chooseSleep(Sleep.EndOfEpisode)
+        assertTrue(player.transitionStatus.contains("已取消"))
+
+        player.chooseSleep(Sleep.Off)
+        runCurrent()
+        assertFalse("取消播完本集后应重新启用下集衔接", player.transitionStatus.contains("已取消"))
     }
 
 }

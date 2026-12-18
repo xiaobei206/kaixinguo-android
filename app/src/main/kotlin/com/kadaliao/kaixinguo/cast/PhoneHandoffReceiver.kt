@@ -324,7 +324,7 @@ class PhoneHandoffReceiver(context: Context) {
                 }
 
                 // 2. Parse `play` command.
-                transferId = runCatching { JSONObject(line).optString("transferId").take(80) }.getOrDefault("")
+                transferId = runCatching { sanitizeHandoffTransferId(JSONObject(line).optString("transferId")) }.getOrDefault("")
                 val parsed = parsePhoneHandoffRequest(line, deviceId)
                 if (parsed == null) {
                     writePlayReply(

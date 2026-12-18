@@ -40,6 +40,9 @@ internal fun clampHandoffPositionSeconds(positionSeconds: Double, durationSecond
     return positionSeconds
 }
 
+internal fun sanitizeHandoffTransferId(raw: String): String =
+    raw.filterNot { Character.isISOControl(it) }.trim().take(80)
+
 data class TvDevice(
     val deviceId: String,
     val displayName: String,
@@ -720,6 +723,8 @@ object TvHandoffClient {
                 if (targetDeviceId.isBlank()) {
                     val probed = try {
                         queryPeerDeviceInfo(device.host, device.port)
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
                     } catch (error: Exception) {
                         if (!device.isTv) {
                             throw TvHandoffException("无法读取${peerLabel}接力身份，尚未发送播放任务", false, error)
@@ -779,6 +784,8 @@ object TvHandoffClient {
                     episode = replyEpisode,
                     positionMs = replyPositionMs,
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: TvHandoffException) {
                 throw e
             } catch (e: SocketTimeoutException) {
