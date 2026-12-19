@@ -2,6 +2,8 @@ package com.kadaliao.kaixinguo.cast
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -158,5 +160,27 @@ class PhoneHandoffProtocolTest {
         assertEquals("transfer-1", sanitizeHandoffTransferId("\u0000 transfer\n-1\u0007"))
         assertEquals(80, sanitizeHandoffTransferId("x".repeat(100)).length)
     }
+
+    @Test
+    fun playAckRequiresExactTypeAndPlayingStateAndAddsSenderPlatform() {
+        assertEquals("iPhone 17 Pro Max", RelayDeviceNames.readableModelName("iPhone18,2"))
+        val payload = TvHandoffPayload(seriesId = "s-1", episode = 3, positionMs = 5000L)
+        assertEquals("android", payload.toJson("tx-1", "tv-1").getString("senderPlatform"))
+        fun line(type: String?, state: String?): String {
+            val json = JSONObject().put("protocol", 1).put("transferId", "tx-1").put("deviceId", "tv-1").put("accepted", true)
+            if (type != null) json.put("type", type)
+            if (state != null) json.put("state", state)
+            return json.toString()
+        }
+        val duplicate = parsePlayAckResponse(line("play_ack", "duplicate"), "tx-1", "tv-1", "客厅电视", "tv", payload, "电视")
+        assertFalse(duplicate.accepted)
+        assertEquals("duplicate", duplicate.state)
+        val missingState = parsePlayAckResponse(line("play_ack", null), "tx-1", "tv-1", "客厅电视", "tv", payload, "电视")
+        assertFalse(missingState.accepted)
+        assertTrue(runCatching {
+            parsePlayAckResponse(line(null, "playing"), "tx-1", "tv-1", "客厅电视", "tv", payload, "电视")
+        }.isFailure)
+    }
+
 
 }

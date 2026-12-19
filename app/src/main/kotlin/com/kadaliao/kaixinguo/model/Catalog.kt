@@ -105,9 +105,11 @@ internal inline fun <T> attempt(block: () -> T): Result<T> =
         Result.failure(e)
     }
 
-/** Where debug builds send what the app does; nothing in release builds. */
+/** Optional sink for debug-build logs and opt-in release diagnostics. */
 var debugLogger: ((String) -> Unit)? = null
+var debugLogEnabled: (() -> Boolean)? = null
 
 internal fun debugLog(message: () -> String) {
+    if (debugLogEnabled?.invoke() == false) return
     debugLogger?.invoke(message())
 }

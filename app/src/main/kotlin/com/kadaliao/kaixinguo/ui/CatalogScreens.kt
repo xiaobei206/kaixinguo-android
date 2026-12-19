@@ -259,6 +259,7 @@ fun MineScreen() {
     var receivingDiagnostics by remember { mutableStateOf(activity?.isDiagnosticReceiverEnabled() == true) }
     var receivingHandoff by remember { mutableStateOf(activity?.isHandoffReceiverEnabled() == true) }
     var inboxOpen by remember { mutableStateOf(false) }
+    var diagnosticsOpen by remember { mutableStateOf(false) }
     var aboutOpen by remember { mutableStateOf(false) }
     var playbackLabOpen by remember { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
@@ -320,6 +321,13 @@ fun MineScreen() {
                             receivingHandoff = !receivingHandoff
                             activity?.setHandoffReceiverEnabled(receivingHandoff)
                             menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("诊断与日志") },
+                        onClick = {
+                            menuExpanded = false
+                            diagnosticsOpen = true
                         },
                     )
                     DropdownMenuItem(
@@ -499,6 +507,10 @@ fun MineScreen() {
 
     if (aboutOpen) {
         AboutDialog(onDismiss = { aboutOpen = false })
+    }
+
+    if (diagnosticsOpen) {
+        DiagnosticsDialog(model, onDismiss = { diagnosticsOpen = false })
     }
 
     if (inboxOpen) {

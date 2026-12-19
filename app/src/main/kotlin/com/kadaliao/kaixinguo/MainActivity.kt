@@ -19,6 +19,8 @@ import android.util.Log
 import android.util.Rational
 import android.provider.Settings
 import android.widget.Toast
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -293,6 +295,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val payload = request.payload
+            DebugCenter.record(DebugCategory.HANDOFF, "inbound_start transfer_fp=" + DebugCenter.shortFingerprint(request.transferId) + " series=" + payload.seriesId + " ep=" + payload.episode + " pos_ms=" + payload.positionMs)
             val handoffToken = ++incomingHandoffGeneration
             model.player.play(payload.seriesId, payload.episode, payload.positionMs / 1000.0)
             activeIncomingHandoffToken.set(handoffToken)
@@ -376,6 +379,7 @@ class MainActivity : ComponentActivity() {
                         direction = "inbound",
                         seriesTitle = resolvedTitle,
                     )
+                    DebugCenter.record(DebugCategory.HANDOFF, "inbound_done transfer_fp=" + DebugCenter.shortFingerprint(request.transferId) + " accepted=" + result.accepted + " state=" + result.state + " msg=" + result.message)
                     sendOnce(result)
                     val senderPrefix = payload.senderName.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
                     Toast.makeText(

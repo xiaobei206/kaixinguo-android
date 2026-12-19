@@ -7,6 +7,8 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -25,6 +27,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 "developerVerificationReason=$developerVerificationReason, " +
                 "extras=${intent.extras?.keySet()?.sorted()?.joinToString()}",
         )
+        DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, "install_callback sessionId=" + sessionId + " status=" + status + " otherPkg=" + otherPackage + " message=" + message)
         val detailMessage = AppUpdater.installStatusDetail(message, otherPackage, developerVerificationReason)
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {

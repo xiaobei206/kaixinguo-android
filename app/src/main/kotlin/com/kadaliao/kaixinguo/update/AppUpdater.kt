@@ -7,6 +7,8 @@ import android.content.Intent
 import android.app.PendingIntent
 import android.os.Build
 import android.util.Log
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.InternalCoroutinesApi
@@ -279,6 +281,7 @@ object AppUpdater {
                     target.delete()
                     check(partial.renameTo(target)) { "无法保存已校验的安装包" }
                     cleanOldApks(folder, apkName)
+                    DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, "apk_verified name=" + apkName + " bytes=" + target.length() + " source_index=" + index)
                     return@withContext target
                 } catch (e: CancellationException) {
                     partial.delete()
@@ -331,6 +334,7 @@ object AppUpdater {
                     installStatusPendingIntentFlags(Build.VERSION.SDK_INT),
                 )
                 Log.i(TAG, "Committing APK install sessionId=$sessionId")
+                DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, "session_commit sessionId=" + sessionId + " bytes=" + apk.length() + " sdk=" + Build.VERSION.SDK_INT)
                 session.commit(pending.intentSender)
             }
         } catch (e: Exception) {

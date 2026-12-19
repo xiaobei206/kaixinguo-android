@@ -25,6 +25,8 @@ import com.kadaliao.kaixinguo.model.PlaybackLabConfig
 import com.kadaliao.kaixinguo.model.PlaybackLabStats
 import java.io.File
 import java.io.IOException
+import java.net.URLDecoder
+import java.util.Locale
 import java.util.BitSet
 import java.util.LinkedHashSet
 import java.util.TreeSet
@@ -76,22 +78,24 @@ private val transientMediaQueryParameters = setOf(
     "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
 )
 
-internal fun canonicalMediaCacheKey(raw: String): String = runCatching {
-    val uri = Uri.parse(raw)
-    val names = uri.queryParameterNames
-    if (names.none { it.lowercase() in transientMediaQueryParameters }) {
-        uri.buildUpon().encodedFragment(null).build().toString()
-    } else {
-        val builder = uri.buildUpon().clearQuery().encodedFragment(null)
-        names
-            .filterNot { it.lowercase() in transientMediaQueryParameters }
-            .sorted()
-            .forEach { name ->
-                uri.getQueryParameters(name).forEach { value -> builder.appendQueryParameter(name, value) }
-            }
-        builder.build().toString()
+internal fun canonicalMediaCacheKey(raw: String): String {
+    val withoutFragment = raw.substringBefore('#')
+    val queryAt = withoutFragment.indexOf('?')
+    if (queryAt < 0) return withoutFragment
+    val base = withoutFragment.substring(0, queryAt)
+    val query = withoutFragment.substring(queryAt + 1)
+    if (query.isEmpty()) return base
+    val parts = query.split('&').filter { it.isNotEmpty() }
+    fun queryName(component: String): String {
+        val encodedName = component.substringBefore('=')
+        return runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName)
     }
-}.getOrDefault(raw.substringBefore('#'))
+    val retained = parts.filterNot { queryName(it).lowercase(Locale.ROOT) in transientMediaQueryParameters }
+    if (retained.isEmpty()) return base
+    val stable = retained.sortedBy { queryName(it).lowercase(Locale.ROOT) }
+    if (stable == parts && withoutFragment == raw) return raw
+    return "${base}?${stable.joinToString("&")}"
+}
 
 /**
  * Shared cache for raw media bytes, placed before CENC decryption.

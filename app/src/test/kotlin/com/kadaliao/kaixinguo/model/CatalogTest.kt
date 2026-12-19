@@ -742,4 +742,35 @@ class StoreTest {
         assertFalse(watchedEnough(5.0, 0.0, finished = false)) // the length isn't known yet
         assertTrue(watchedEnough(0.0, 0.0, finished = true))
     }
+    @Test
+    fun bufferingDecoderFailureKeepsSavedPositionAndPrefersSameQualityAvc() = runTest {
+        val catalog = FakeCatalog().apply {
+            series["s1"] = Series(id = "s1", title = "剧1", episodeCount = 1, platform = PlatformType.OUTER)
+            episodes["s1"] = episodes("s1", 1)
+            playbacks["s1e1"] = PlaybackResult(
+                playback = Playback(
+                    episodeId = "s1e1",
+                    streams = listOf(
+                        Stream(definition = "1080p", bitrate = 2000, codec = "h265", url = "https://cdn/1080-hevc.mp4"),
+                        Stream(definition = "1080p", bitrate = 1800, codec = "avc1", url = "https://cdn/1080-avc.mp4"),
+                        Stream(definition = "720p", bitrate = 900, codec = "h265", url = "https://cdn/720.mp4"),
+                    ),
+                ),
+            )
+        }
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        val player = model.player
+        player.play("s1", 1, start = 45.0)
+        runCurrent()
+        assertEquals("h265", player.selectedCodec)
+        video.position = 0.0
+        video.listener?.failed("decoder init failed", decoderFailure = true)
+        runCurrent()
+        assertEquals(1080, player.quality)
+        assertEquals("avc1", player.selectedCodec)
+        assertEquals(45.0, video.position, 0.001)
+    }
+
+
 }

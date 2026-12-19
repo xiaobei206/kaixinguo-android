@@ -1839,7 +1839,7 @@ private fun PlaybackStatsOverlay(player: Player, modifier: Modifier) {
         StatsTextRow("Current / Optimal Res", "$currentRes$fps / $optimal")
         StatsTextRow("Codecs", codecs)
         StatsTextRow("Decoder", decoder)
-        StatsTextRow("播放器", "Media3 ExoPlayer")
+        StatsTextRow("播放器", "Media3 · ${model.playbackLab.config.transitionMode.shortTitle}" + (video.lastSwitchLatencyMs?.let { " · 切集 ${it}ms" } ?: ""))
         StatsTextRow("视频内存缓存", "${cacheStats.memoryCachedEpisodes} 集 · $cacheMemory")
         StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, { sweepPosition.floatValue })
         StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, { sweepPosition.floatValue })

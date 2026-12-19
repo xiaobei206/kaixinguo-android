@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -195,6 +197,7 @@ class PhoneHandoffReceiver(context: Context) {
                     return@execute
                 }
                 bound = socket
+                DebugCenter.record(DebugCategory.HANDOFF, "receiver_bound port=" + socket.localPort + " label=" + displayName + " self_fp=" + DebugCenter.shortFingerprint(deviceId))
                 registerService(socket.localPort)
                 while (started.get() && !socket.isClosed) {
                     val client = socket.accept()
@@ -278,6 +281,7 @@ class PhoneHandoffReceiver(context: Context) {
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Log.e(TAG, "handoff registration failed: $errorCode")
+                DebugCenter.record(DebugCategory.HANDOFF, "receiver_register_failed code=" + errorCode)
                 postFailure("无法发布接力设备（错误 $errorCode）")
             }
 
@@ -319,6 +323,7 @@ class PhoneHandoffReceiver(context: Context) {
                 // 1. Handle side-effect-free `device_info` probes immediately.
                 val infoRequest = parsePhoneDeviceInfoRequest(line)
                 if (infoRequest != null) {
+                    DebugCenter.record(DebugCategory.HANDOFF, "receiver_device_info remote=" + remoteHost + " probe_fp=" + DebugCenter.shortFingerprint(infoRequest.transferId))
                     writeDeviceInfoReply(client, infoRequest.transferId)
                     return
                 }
@@ -335,6 +340,7 @@ class PhoneHandoffReceiver(context: Context) {
                 }
                 val request = parsed.copy(remoteHost = remoteHost)
                 if (claimTransfer(request.transferId)) {
+                    DebugCenter.record(DebugCategory.HANDOFF, "receiver_duplicate remote=" + remoteHost + " transfer_fp=" + DebugCenter.shortFingerprint(request.transferId))
                     writePlayReply(
                         client,
                         PhoneHandoffReply(
@@ -391,6 +397,7 @@ class PhoneHandoffReceiver(context: Context) {
                             request.transferId, false, "$displayName 加载视频超时，请检查网络或重试", state = "timeout",
                         )
                     }
+                    DebugCenter.record(DebugCategory.HANDOFF, "receiver_replied remote=" + remoteHost + " transfer_fp=" + DebugCenter.shortFingerprint(request.transferId) + " accepted=" + finalReply.accepted + " state=" + finalReply.state)
                     writePlayReply(
                         client,
                         finalReply.copy(

@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -114,6 +116,7 @@ data class TvHandoffPayload(
             if (senderName.isNotBlank()) put("senderName", senderName.take(60))
             if (senderDeviceId.isNotBlank()) put("senderDeviceId", senderDeviceId.take(80))
             if (senderDeviceType.isNotBlank()) put("senderDeviceType", senderDeviceType.take(24))
+            put("senderPlatform", "android")
         }
 
     fun save(context: Context) {
@@ -255,6 +258,63 @@ class TvHandoffException(
     val outcomeUnknown: Boolean,
     cause: Throwable? = null,
 ) : Exception(message, cause)
+
+internal fun parsePlayAckResponse(
+    line: String,
+    expectedTransferId: String,
+    expectedDeviceId: String,
+    fallbackDisplayName: String,
+    fallbackDeviceType: String,
+    payload: TvHandoffPayload,
+    peerLabel: String,
+): TvHandoffResponse {
+    val reply = try {
+        JSONObject(line)
+    } catch (e: Exception) {
+        throw TvHandoffException("目标" + peerLabel + "返回了无效回执", true, e)
+    }
+    if (reply.optInt("protocol", -1) != TvHandoffPayload.PROTOCOL_VERSION) {
+        throw TvHandoffException("目标" + peerLabel + "返回了不兼容的协议版本", true)
+    }
+    if (reply.optString("type").trim() != "play_ack") {
+        throw TvHandoffException("目标" + peerLabel + "返回了非预期回执类型", true)
+    }
+    if (reply.optString("transferId") != expectedTransferId) {
+        throw TvHandoffException("目标" + peerLabel + "返回的交接编号不匹配", true)
+    }
+    val respondingDevice = reply.optString("deviceId").trim()
+    if (expectedDeviceId.isNotBlank() && respondingDevice.isNotBlank() && respondingDevice != expectedDeviceId) {
+        throw TvHandoffException("响应来自另一台设备，播放结果未知", true)
+    }
+    val rawState = reply.optString("state").trim()
+    val accepted = reply.optBoolean("accepted", false) && rawState == "playing"
+    val replyState = rawState.ifBlank { if (accepted) "playing" else "rejected" }
+    val replyDisplayName = reply.optString("displayName").trim().ifBlank { fallbackDisplayName }
+    val replyDeviceType = reply.optString("deviceType").trim().ifBlank { fallbackDeviceType }
+    val replyTitle = reply.optString("seriesTitle").trim().ifBlank { payload.seriesTitle }
+    val replyEpisode = reply.optInt("episode", 0).takeIf { it > 0 } ?: payload.episode
+    val replyPositionMs = reply.optLong("positionMs", -1L).takeIf { it >= 0L } ?: payload.positionMs
+    val message = reply.optString("message").trim().ifBlank {
+        if (accepted) {
+            val titlePart = replyTitle.takeIf { it.isNotBlank() }?.let { "《" + it + "》" }.orEmpty()
+            val positionPart = if (replyPositionMs > 0L) " (" + RelayDeviceNames.formatPositionMs(replyPositionMs) + ")" else ""
+            replyDisplayName + " 已开始播放" + titlePart + "第 " + replyEpisode + " 集" + positionPart
+        } else {
+            "目标" + peerLabel + "无法播放该内容或尚未确认起播"
+        }
+    }
+    return TvHandoffResponse(
+        accepted = accepted,
+        message = message,
+        state = replyState,
+        deviceId = respondingDevice.ifBlank { expectedDeviceId },
+        displayName = replyDisplayName,
+        deviceType = replyDeviceType,
+        seriesTitle = replyTitle,
+        episode = replyEpisode,
+        positionMs = replyPositionMs,
+    )
+}
 
 internal fun parseDeviceInfoReply(line: String, expectedProbeId: String): PeerDeviceInfo {
     val reply = JSONObject(line)
@@ -557,6 +617,14 @@ class TvDiscovery(context: Context) {
                                     if (shouldHydrateViaTcp(device, txtCount)) {
                                         deviceToHydrate = device
                                     }
+                                    if (DebugCenter.isEnabled(DebugCategory.HANDOFF)) {
+                                        DebugCenter.record(
+                                            DebugCategory.HANDOFF,
+                                            "nsd_resolved type=" + device.deviceType + " service=" + device.serviceName +
+                                                " host=" + device.host + ":" + device.port + " label=" + device.displayName +
+                                                " txt=" + txtCount + " fp=" + DebugCenter.shortFingerprint(device.deviceId),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -691,8 +759,11 @@ class TvDiscovery(context: Context) {
         mainHandler.post { if (isCurrent(runGen)) onError?.invoke(message) }
     }
 
-    private fun attribute(info: NsdServiceInfo, key: String): String =
-        runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
+    private fun attribute(info: NsdServiceInfo, key: String): String = runCatching {
+        val raw = info.attributes[key]
+            ?: info.attributes.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+        raw?.toString(Charsets.UTF_8).orEmpty()
+    }.getOrDefault("").trim()
 }
 
 /** Reads one newline-terminated reply without unbounded readLine allocation. */
@@ -717,6 +788,7 @@ object TvHandoffClient {
             var targetDisplayName = device.displayName
             var targetDeviceType = device.deviceType
             val peerLabel = device.kindLabel
+            val transferFp = DebugCenter.shortFingerprint(transferId)
             val socket = Socket()
             var requestSent = false
             try {
@@ -739,6 +811,12 @@ object TvHandoffClient {
                     }
                 }
 
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "send_start type=" + device.deviceType + " host=" + device.host + ":" + device.port +
+                        " target_fp=" + DebugCenter.shortFingerprint(targetDeviceId) + " transfer_fp=" + transferFp +
+                        " series=" + payload.seriesId + " ep=" + payload.episode + " pos_ms=" + payload.positionMs,
+                )
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(device.host, device.port), 4_000)
                 socket.soTimeout = 42_000
@@ -749,52 +827,47 @@ object TvHandoffClient {
 
                 val line = readLineLimited(socket.getInputStream(), 8_192)
                     ?: throw TvHandoffException("目标${peerLabel}没有返回交接结果", true)
-                val reply = JSONObject(line)
-                if (reply.optString("transferId") != transferId) {
-                    throw TvHandoffException("目标${peerLabel}返回的交接编号不匹配", true)
-                }
-                val respondingDevice = reply.optString("deviceId").trim()
-                if (targetDeviceId.isNotBlank() && respondingDevice.isNotBlank() && respondingDevice != targetDeviceId) {
-                    throw TvHandoffException("响应来自另一台设备，播放结果未知", true)
-                }
-                val accepted = reply.optBoolean("accepted", false)
-                val replyDisplayName = reply.optString("displayName").trim().ifBlank { targetDisplayName }
-                val replyDeviceType = reply.optString("deviceType").trim().ifBlank { targetDeviceType }
-                val replyTitle = reply.optString("seriesTitle").trim().ifBlank { payload.seriesTitle }
-                val replyEpisode = reply.optInt("episode", 0).takeIf { it > 0 } ?: payload.episode
-                val replyPositionMs = reply.optLong("positionMs", -1L).takeIf { it >= 0L } ?: payload.positionMs
-                val replyState = reply.optString("state").trim().ifBlank { if (accepted) "playing" else "rejected" }
-                val message = reply.optString("message").trim().ifBlank {
-                    if (accepted) {
-                        val titlePart = replyTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
-                        val posPart = if (replyPositionMs > 0L) " (${RelayDeviceNames.formatPositionMs(replyPositionMs)})" else ""
-                        "$replyDisplayName 已开始播放${titlePart}第 ${replyEpisode} 集$posPart"
-                    } else {
-                        "目标${peerLabel}无法播放该内容"
-                    }
-                }
-                TvHandoffResponse(
-                    accepted = accepted,
-                    message = message,
-                    state = replyState,
-                    deviceId = respondingDevice.ifBlank { targetDeviceId },
-                    displayName = replyDisplayName,
-                    deviceType = replyDeviceType,
-                    seriesTitle = replyTitle,
-                    episode = replyEpisode,
-                    positionMs = replyPositionMs,
+                val parsed = parsePlayAckResponse(
+                    line = line,
+                    expectedTransferId = transferId,
+                    expectedDeviceId = targetDeviceId,
+                    fallbackDisplayName = targetDisplayName,
+                    fallbackDeviceType = targetDeviceType,
+                    payload = payload,
+                    peerLabel = peerLabel,
                 )
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "send_ack transfer_fp=" + transferFp + " accepted=" + parsed.accepted + " state=" + parsed.state +
+                        " resp_fp=" + DebugCenter.shortFingerprint(parsed.deviceId) + " message=" + parsed.message,
+                )
+                parsed
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: TvHandoffException) {
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "send_failed transfer_fp=" + transferFp + " outcome_unknown=" + e.outcomeUnknown +
+                        " error=" + DebugCenter.errorTypeChain(e.cause ?: e),
+                )
                 throw e
             } catch (e: SocketTimeoutException) {
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "send_timeout transfer_fp=" + transferFp + " request_sent=" + requestSent +
+                        " error=" + DebugCenter.errorTypeChain(e),
+                )
                 throw TvHandoffException(
                     if (requestSent) "目标${peerLabel}可能已经开始播放，但回执超时；请检查目标设备" else "连接${peerLabel}超时",
                     outcomeUnknown = requestSent,
                     cause = e,
                 )
             } catch (e: Exception) {
+                DebugCenter.record(
+                    DebugCategory.HANDOFF,
+                    "send_error transfer_fp=" + transferFp + " request_sent=" + requestSent +
+                        " error=" + DebugCenter.errorTypeChain(e),
+                )
                 throw TvHandoffException(
                     if (requestSent) "连接中断，目标${peerLabel}是否开始播放暂时无法确认" else (e.message ?: "无法连接$peerLabel"),
                     outcomeUnknown = requestSent,

@@ -9,10 +9,13 @@ import android.util.Log
 import androidx.compose.runtime.snapshotFlow
 import androidx.media3.datasource.DefaultHttpDataSource
 import com.kadaliao.kaixinguo.covers.CoverStore
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import com.kadaliao.kaixinguo.model.AppModel
 import com.kadaliao.kaixinguo.model.SdkCatalog
 import com.kadaliao.kaixinguo.model.SdkDiagnostics
 import com.kadaliao.kaixinguo.model.debugLogger
+import com.kadaliao.kaixinguo.model.debugLogEnabled
 import com.kadaliao.kaixinguo.playback.ExoVideo
 import com.kadaliao.kaixinguo.playback.PlaybackMediaCache
 import com.kadaliao.kaixinguo.playback.StreamRegistry
@@ -48,8 +51,18 @@ class KaixinguoApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        DebugCenter.initialize(this)
         SdkDiagnostics.initialize(this)
-        if (debug) debugLogger = { Log.d("kxg", it) }
+        debugLogEnabled = { debug || DebugCenter.isAnyEnabled() }
+        debugLogger = { line ->
+            if (debug) Log.d("kxg", line)
+            val isPlayback = line.startsWith("play:") || line.startsWith("player:") ||
+                line.startsWith("prefetch:") || line.startsWith("stream:") ||
+                line.startsWith("transition ") || line.startsWith("standby ") ||
+                line.startsWith("exo:") || line.startsWith("decoder ")
+            val category = if (isPlayback) DebugCategory.PLAYBACK else DebugCategory.APP_DATA
+            if (DebugCenter.isEnabled(category)) DebugCenter.record(category, line)
+        }
         val upstream = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(20_000)
@@ -67,6 +80,12 @@ class KaixinguoApplication : Application() {
                 this,
                 ClientOptions(retryAttempts = 3, deviceResets = 3, logger = { line ->
                     SdkDiagnostics.record(line)
+                    val isPlaybackLine = line.contains("/player/", ignoreCase = true) ||
+                        line.contains("video_tab", ignoreCase = true) || line.contains("video_model", ignoreCase = true) ||
+                        line.contains("video_detail", ignoreCase = true) || line.startsWith("playback ", ignoreCase = true) ||
+                        line.startsWith("active playback profile", ignoreCase = true)
+                    val category = if (isPlaybackLine) DebugCategory.PLAYBACK else DebugCategory.APP_DATA
+                    if (DebugCenter.isEnabled(category)) DebugCenter.record(category, "SDK: " + line)
                     if (debug) Log.d("sdk", line)
                 }),
             )

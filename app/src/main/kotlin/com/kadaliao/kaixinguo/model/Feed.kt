@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -39,6 +40,7 @@ class Feed(
     var lastFailure by mutableStateOf<Throwable?>(null)
         private set
     private var errorAt = 0L // System.nanoTime of the last failure
+    private var loadJob: Job? = null
     private var retryJob: Job? = null
 
     /** Route identity and request state included in the one-tap diagnostic report. */
@@ -131,32 +133,40 @@ class Feed(
         val wasStarted = started
         loading = true
         started = true
-        val cursor = if (stale) "" else this.cursor
-        recordRequest(cursor)
-        scope.launch {
+        val requestCursor = if (stale) "" else cursor
+        recordRequest(requestCursor)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val ownJob = kotlinx.coroutines.currentCoroutineContext()[Job]
             try {
-                val p = fetch(cursor)
-                loading = false
-                markSuccess(p)
+                val page = fetch(requestCursor)
+                if (loadJob !== ownJob) return@launch
+                markSuccess(page)
                 error = null
                 lastFailure = null
                 tries = 0
-                add(p)
-                onPage?.invoke(p)
+                add(page)
+                onPage?.invoke(page)
             } catch (e: CancellationException) {
-                loading = false
-                if (cards.isEmpty() && !wasStarted) started = false
+                if (loadJob === ownJob && cards.isEmpty() && !wasStarted) started = false
                 throw e
             } catch (e: Exception) {
-                loading = false
-                error = e
-                lastFailure = e
-                errorAt = System.nanoTime()
-                markFailure(e)
-                debugLog { "feed: $e" }
-                scheduleRetry()
+                if (loadJob === ownJob) {
+                    error = e
+                    lastFailure = e
+                    errorAt = System.nanoTime()
+                    markFailure(e)
+                    debugLog { "feed: $e" }
+                    scheduleRetry()
+                }
+            } finally {
+                if (loadJob === ownJob) {
+                    loading = false
+                    loadJob = null
+                }
             }
         }
+        loadJob = job
+        job.start()
     }
 
     /**

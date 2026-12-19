@@ -73,4 +73,13 @@ class StreamCacheIdentityTest {
         assertNotEquals(primaryThenBackup, reversed)
         assertNotEquals(primaryThenBackup, differentEpisode)
     }
+    @Test
+    fun canonicalMediaCacheKeyRemovesRotatingAuthAndPreservesEncodedUrl() {
+        val first = canonicalMediaCacheKey("https://cdn.example.test/ep%2Fpart.mp4?token=old&quality=1080&expires=100&lang=zh#frag")
+        val rotated = canonicalMediaCacheKey("https://cdn.example.test/ep%2Fpart.mp4?expires=999&lang=zh&signature=new&quality=1080")
+        assertEquals("https://cdn.example.test/ep%2Fpart.mp4?lang=zh&quality=1080", first)
+        assertEquals(first, rotated)
+    }
+
+
 }

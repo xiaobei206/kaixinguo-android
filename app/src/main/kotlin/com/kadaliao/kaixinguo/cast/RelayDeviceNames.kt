@@ -59,6 +59,11 @@ internal object RelayDeviceNames {
         "IPHONE17,3" to "iPhone 16",
         "IPHONE17,4" to "iPhone 16 Plus",
         "IPHONE17,5" to "iPhone 16e",
+        "IPHONE18,1" to "iPhone 17 Pro",
+        "IPHONE18,2" to "iPhone 17 Pro Max",
+        "IPHONE18,3" to "iPhone 17",
+        "IPHONE18,4" to "iPhone Air",
+        "IPHONE18,5" to "iPhone 17e",
     )
 
     fun currentPhoneModel(): String {

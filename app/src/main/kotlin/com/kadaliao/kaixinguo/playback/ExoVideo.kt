@@ -3,6 +3,7 @@
 package com.kadaliao.kaixinguo.playback
 
 import android.content.Context
+import android.media.MediaCodec
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -25,7 +26,11 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
 import com.kadaliao.kaixinguo.model.EpisodeTransitionMode
 import com.kadaliao.kaixinguo.model.TimeControl
 import com.kadaliao.kaixinguo.model.Video
@@ -112,17 +117,80 @@ class ExoVideo(
             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
                 slotMeta[slot].videoFormat = format
                 if (slot == activeSlot) PlaybackDiagnostics.onVideoFormat(format)
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    val color = format.colorInfo?.let {
+                        "cs=${it.colorSpace},cr=${it.colorRange},ct=${it.colorTransfer},bits=${it.lumaBitdepth}"
+                    } ?: "none"
+                    val reuse = decoderReuseEvaluation?.let {
+                        "reuse=${it.result},discard=${it.discardReasons},codec=${it.decoderName}"
+                    } ?: "reuse=none"
+                    DebugCenter.record(
+                        DebugCategory.PLAYBACK,
+                        "VIDEO_FORMAT slot=${slot} active=${slot == activeSlot} mime=${format.sampleMimeType.orEmpty()} " +
+                            "codecs=${format.codecs.orEmpty()} size=${format.width}x${format.height} fps=${format.frameRate} " +
+                            "bitrate=${format.bitrate} color=[$color] $reuse mode=${transitionMode.id}",
+                    )
+                }
             }
             override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
                 slotMeta[slot].audioFormat = format
                 if (slot == activeSlot) PlaybackDiagnostics.onAudioFormat(format)
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    DebugCenter.record(
+                        DebugCategory.PLAYBACK,
+                        "AUDIO_FORMAT slot=${slot} mime=${format.sampleMimeType.orEmpty()} codecs=${format.codecs.orEmpty()} " +
+                            "rate=${format.sampleRate} ch=${format.channelCount} bitrate=${format.bitrate}",
+                    )
+                }
             }
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
                 slotMeta[slot].decoderName = decoderName
                 if (slot == activeSlot) PlaybackDiagnostics.onDecoderInitialized(decoderName)
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    DebugCenter.record(
+                        DebugCategory.PLAYBACK,
+                        "VIDEO_DECODER_INIT slot=${slot} decoder=${decoderName} init_ms=${initializationDurationMs} mode=${transitionMode.id}",
+                    )
+                }
             }
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
                 if (slot == activeSlot) PlaybackDiagnostics.onDroppedVideoFrames(droppedFrames)
+                if (droppedFrames > 0 && DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    DebugCenter.recordVerbose(DebugCategory.PLAYBACK, "VIDEO_DROPPED slot=${slot} frames=${droppedFrames} window_ms=${elapsedMs}")
+                }
+            }
+            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    DebugCenter.record(DebugCategory.PLAYBACK, "AUDIO_DECODER_INIT slot=${slot} decoder=${decoderName} init_ms=${initializationDurationMs}")
+                }
+            }
+            override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) {
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    val msg = "VIDEO_CODEC_ERROR slot=${slot} " + describeCodecThrowable(videoCodecError)
+                    if (slot == activeSlot) PlaybackDiagnostics.recordEvent(msg)
+                    DebugCenter.record(DebugCategory.PLAYBACK, msg)
+                }
+            }
+            override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    val msg = "AUDIO_CODEC_ERROR slot=${slot} " + describeCodecThrowable(audioCodecError)
+                    if (slot == activeSlot) PlaybackDiagnostics.recordEvent(msg)
+                    DebugCenter.record(DebugCategory.PLAYBACK, msg)
+                }
+            }
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    val msg = "AUDIO_SINK_ERROR slot=${slot} " + describeCodecThrowable(audioSinkError)
+                    if (slot == activeSlot) PlaybackDiagnostics.recordEvent(msg)
+                    DebugCenter.record(DebugCategory.PLAYBACK, msg)
+                }
+            }
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    val msg = "AUDIO_UNDERRUN slot=${slot} buffer_bytes=${bufferSize} buffer_ms=${bufferSizeMs} since_feed_ms=${elapsedSinceLastFeedMs}"
+                    if (slot == activeSlot) PlaybackDiagnostics.recordEvent(msg)
+                    DebugCenter.record(DebugCategory.PLAYBACK, msg)
+                }
             }
         })
         player.addListener(object : Player.Listener {
@@ -155,6 +223,7 @@ class ExoVideo(
                 PlaybackDiagnostics.beginMedia(queued.episodeId, queued.uri, queued.quality, queued.codec, queued.width, queued.height, queued.bitrate)
                 replaySlotDiagnostics(slot)
                 PlaybackDiagnostics.recordEvent("方案 A 队列自动衔接至 episode=" + queued.episodeId)
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) DebugCenter.record(DebugCategory.PLAYBACK, "QUEUE_TRANSITION slot=" + slot + " episode=" + queued.episodeId)
                 listener?.transitionedToQueued(queued.episodeId)
             }
 
@@ -163,6 +232,12 @@ class ExoVideo(
                     if (measuringFirstFrame && switchMeasureStartNanos > 0L) {
                         lastSwitchLatencyMs = ((System.nanoTime() - switchMeasureStartNanos) / 1_000_000L).coerceAtLeast(0L)
                         measuringFirstFrame = false
+                        if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                            DebugCenter.record(
+                                DebugCategory.PLAYBACK,
+                                "FIRST_FRAME_RENDERED slot=${slot} elapsed_ms=${lastSwitchLatencyMs ?: -1L} mode=${transitionMode.id}",
+                            )
+                        }
                     }
                     return
                 }
@@ -189,7 +264,14 @@ class ExoVideo(
                     return
                 }
                 val details = failureDetails(player, error)
-                PlaybackDiagnostics.recordEvent("ExoPlayer error：" + error.errorCodeName + "；" + (error.message ?: error.cause?.message ?: "no message"))
+                val codecInfo = describeCodecThrowable(error)
+                PlaybackDiagnostics.recordEvent("ExoPlayer error：" + error.errorCodeName + "；" + codecInfo)
+                if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                    DebugCenter.record(
+                        DebugCategory.PLAYBACK,
+                        "PLAYER_ERROR slot=${slot} code=${error.errorCodeName}(${error.errorCode}) " + codecInfo,
+                    )
+                }
                 debugLog { "exo: " + error.errorCodeName + ": " + error.cause }
                 listener?.failed(describe(error), isDecoderFailure(error), details)
             }
@@ -435,7 +517,10 @@ class ExoVideo(
         return VideoFailureDetails(
             errorCode = error.errorCode, errorCodeName = error.errorCodeName, exceptionType = error.javaClass.name,
             exceptionMessage = sanitizeDiagnosticText(error.message ?: error.cause?.message ?: error.toString()),
-            causeChain = causes.map { sanitizeDiagnosticText(it.javaClass.name + ": " + (it.message ?: "no message")) },
+            causeChain = causes.map { sanitizeDiagnosticText(it.javaClass.name + ": " + (it.message ?: "no message")) } +
+                describeCodecThrowable(error)
+                    .takeIf { it.contains("codec_err=") || it.contains("init_codec=") || it.contains("dec_codec=") }
+                    ?.let { listOf("codec_diagnostics: " + it) }.orEmpty(),
             stackTrace = error.stackTrace.take(48).map { sanitizeDiagnosticText(it.toString()) },
             mediaUri = currentItemUri?.let(::safeMediaUri), requestUri = requestUri,
             requestMethod = method.takeIf { requestUri != null }, requestPosition = dataSpec?.position,
@@ -469,6 +554,36 @@ class ExoVideo(
         Player.STATE_ENDED -> "ENDED"
         else -> "UNKNOWN(" + state + ")"
     }
+}
+
+private fun describeCodecThrowable(error: Throwable): String {
+    val parts = mutableListOf("chain=" + DebugCenter.errorTypeChain(error))
+    var cursor: Throwable? = error
+    var depth = 0
+    while (cursor != null && depth < 8) {
+        when (cursor) {
+            is MediaCodecRenderer.DecoderInitializationException -> {
+                parts += "init_mime=" + cursor.mimeType.orEmpty()
+                parts += "init_codec=" + (cursor.codecInfo?.name ?: "none")
+                parts += "init_diag=" + cursor.diagnosticInfo.orEmpty()
+            }
+            is MediaCodecDecoderException -> {
+                parts += "dec_codec=" + (cursor.codecInfo?.name ?: "none")
+                parts += "dec_diag=" + cursor.diagnosticInfo.orEmpty()
+            }
+            is MediaCodec.CodecException -> {
+                parts += "codec_err=" + cursor.errorCode
+                parts += "recoverable=" + cursor.isRecoverable
+                parts += "transient=" + cursor.isTransient
+                parts += "codec_diag=" + cursor.diagnosticInfo.orEmpty()
+            }
+        }
+        val next = cursor.cause
+        if (next === cursor) break
+        cursor = next
+        depth++
+    }
+    return parts.joinToString(" ")
 }
 
 private fun isDecoderFailure(e: PlaybackException): Boolean = e.errorCode in setOf(

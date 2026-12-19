@@ -2,6 +2,10 @@ package com.kadaliao.kaixinguo.model
 
 import dev.openhongguo.ErrorCode
 import dev.openhongguo.OpenhongguoException
+import com.kadaliao.kaixinguo.DebugCategory
+import com.kadaliao.kaixinguo.DebugCenter
+import com.kadaliao.kaixinguo.DebugPreset
+import com.kadaliao.kaixinguo.DebugVerbosity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -194,6 +198,19 @@ class PlaybackFailureTest {
         assertTrue(failure.canRefreshDevice)
         assertTrue(report.contains("stage=server_business_error"))
         assertTrue(report.contains("建议刷新匿名设备重试：true"))
+    }
+
+
+    @Test
+    fun debugCenterExportsUnifiedHeaderAndPresets() {
+        assertEquals(40, DebugVerbosity.COMPACT.exportLimitPerCategory)
+        assertEquals(250, DebugVerbosity.DETAILED.exportLimitPerCategory)
+        assertEquals(setOf(DebugCategory.PLAYBACK), DebugPreset.PLAYBACK_TRANSITION.categories)
+        assertEquals(setOf(DebugCategory.HANDOFF), DebugPreset.HANDOFF_DEBUG.categories)
+        val report = DebugCenter.buildReport("snapshot=ok", emptySet())
+        assertTrue(report.contains("=== BEIXIAOGUO DIAGNOSTIC REPORT v1 ==="))
+        assertTrue(report.contains("app=kaixinguo-android"))
+        assertEquals(6, DebugCenter.shortFingerprint("550e8400-e29b-41d4-a716-446655440000").length)
     }
 
 

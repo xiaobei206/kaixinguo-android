@@ -21,25 +21,30 @@ data class SdkApiTrace(
     val httpStatus: Int? = null,
 )
 
+private val diagnosticUrlQueryRegex = Regex("""(?i)(https?://[^\s"'<>?]+)\?[^\s"'<>]+""")
+private val diagnosticJsonSecretRegex = Regex(
+    """(?i)("[^"]*(?:authorization|proxy-authorization|cookie|set-cookie|access_token|refresh_token|token|device[_-]?id|anonymous[_-]?id|install[_-]?id|openudid|clientudid|cdid|klink[_-]?egdi|egdi|signature|secret|password|api[_-]?key)[^"]*"\s*:\s*)("[^"]*"|'[^']*'|[^,}\s]+)""",
+)
+private val diagnosticKvSecretRegex = Regex(
+    """(?i)\b(authorization|proxy-authorization|cookie|set-cookie|access_token|refresh_token|token|device[_-]?id|anonymous[_-]?id|install[_-]?id|openudid|clientudid|cdid|klink[_-]?egdi|egdi|signature|secret|password|api[_-]?key)\b(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?("[^"]*"|'[^']*'|[^,\s;]+)""",
+)
+private val diagnosticQuerySecretRegex = Regex(
+    """(?i)([?&](?:token|access_token|refresh_token|device_id|anonymous_id|install_id|signature|secret|password|api_key)=)[^&#\s]+""",
+)
+
 /** Redacts data that should never be copied into a user-shared diagnostic report. */
 internal fun sanitizeDiagnosticText(value: String): String {
     var safe = value
-    safe = safe.replace(Regex("""(?i)(https?://[^\s"'<>?]+)\?[^\s"'<>]+""")) {
+    safe = safe.replace(diagnosticUrlQueryRegex) {
         it.groupValues[1] + "?<query-redacted>"
     }
-    safe = safe.replace(
-        Regex("""(?i)("[^"]*(?:authorization|proxy-authorization|cookie|set-cookie|access_token|refresh_token|token|device[_-]?id|anonymous[_-]?id|install[_-]?id|openudid|clientudid|cdid|klink[_-]?egdi|egdi|signature|secret|password|api[_-]?key)[^"]*"\s*:\s*)("[^"]*"|'[^']*'|[^,}\s]+)"""),
-    ) {
+    safe = safe.replace(diagnosticJsonSecretRegex) {
         it.groupValues[1] + "\"<redacted>\""
     }
-    safe = safe.replace(
-        Regex("""(?i)\b(authorization|proxy-authorization|cookie|set-cookie|access_token|refresh_token|token|device[_-]?id|anonymous[_-]?id|install[_-]?id|openudid|clientudid|cdid|klink[_-]?egdi|egdi|signature|secret|password|api[_-]?key)\b(\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?("[^"]*"|'[^']*'|[^,\s;]+)"""),
-    ) {
+    safe = safe.replace(diagnosticKvSecretRegex) {
         it.groupValues[1] + it.groupValues[2] + "<redacted>"
     }
-    safe = safe.replace(
-        Regex("""(?i)([?&](?:token|access_token|refresh_token|device_id|anonymous_id|install_id|signature|secret|password|api_key)=)[^&#\s]+"""),
-    ) {
+    safe = safe.replace(diagnosticQuerySecretRegex) {
         it.groupValues[1] + "<redacted>"
     }
     return safe.take(1200)
