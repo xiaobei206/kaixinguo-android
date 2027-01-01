@@ -1481,6 +1481,7 @@ for path in (
     "sdk/profile_diagnostic_test.go",
     "sdk/errors_test.go",
     "sdk/catalog_test.go",
+    "internal/protocol/hot_search_flexible_test.go",
     "bindings/internal/dispatch/dispatch.go",
     "bindings/internal/dispatch/dispatch_test.go",
 ):
