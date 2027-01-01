@@ -568,6 +568,8 @@ func TestAnonymousReadsExposeIDsAndTitles(t *testing.T) {""",
 
 replace_once(
     "bindings/internal/dispatch/dispatch_test.go",
+    "internal/protocol/parse.go",
+    "internal/protocol/hot_search_flexible_test.go",
     """	"github.com/beilunyang/openhongguo/bindings/internal/fixtures"
 	"github.com/beilunyang/openhongguo/sdk""",
     """	"github.com/beilunyang/openhongguo/bindings/internal/fixtures"
@@ -1115,6 +1117,336 @@ func TestMalformedCompressedErrorBodyPreservesHTTPStatus(t *testing.T) {
 	}
 	if apiErr.ResponseBytes != len(response.Body) {
 		t.Fatalf("response bytes = %d, want %d", apiErr.ResponseBytes, len(response.Body))
+	}
+}
+''')
+
+replace_function(
+    "internal/protocol/parse.go",
+    "ParseHotSearch",
+    r'''func ParseHotSearch(raw []byte) (*model.HotSearch, error) {
+	var env struct {
+		Code  flexString `json:"code"`
+		Cells []struct {
+			LynxData json.RawMessage `json:"lynx_data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if env.Code.String() != "" && env.Code.String() != "0" {
+		return nil, fmt.Errorf("plan code %s", env.Code.String())
+	}
+
+	type hotRow struct {
+		ID      flexString `json:"series_id"`
+		Title   string     `json:"title"`
+		Cover   string     `json:"cover"`
+		Count   flexInt    `json:"episode_cnt"`
+		Type    flexInt    `json:"content_type"`
+		Tips    string     `json:"card_tips"`
+		RecText string     `json:"rec_text"`
+		Tag     struct {
+			Text string `json:"text"`
+		} `json:"tag_info"`
+	}
+	type hotTopicInfo struct {
+		Content string `json:"content"`
+	}
+	type hotTopicWire struct {
+		ID    flexString      `json:"topic_id"`
+		Title string          `json:"title"`
+		URL   string          `json:"url"`
+		Info  json.RawMessage `json:"secondary_info_list"`
+	}
+	type hotTopic struct {
+		ID    flexString
+		Title string
+		URL   string
+		Info  []hotTopicInfo
+	}
+	type hotCellWire struct {
+		Name   string          `json:"cell_name"`
+		Rows   json.RawMessage `json:"video_data"`
+		Topics json.RawMessage `json:"video_topic"`
+		Boards json.RawMessage `json:"cell_data"`
+	}
+	type hotCell struct {
+		Name   string
+		Rows   []hotRow
+		Topics []hotTopic
+		Boards []hotCell
+	}
+
+	// Some devices/experiments return single objects where the normal response
+	// uses arrays. Accept both forms plus common list wrappers.
+	decodeEntries := func(raw json.RawMessage) ([]json.RawMessage, error) {
+		data := bytes.TrimSpace(raw)
+		if len(data) == 0 || string(data) == "null" {
+			return nil, nil
+		}
+		if data[0] == '"' {
+			var text string
+			if err := json.Unmarshal(data, &text); err != nil {
+				return nil, err
+			}
+			data = bytes.TrimSpace([]byte(text))
+			if len(data) == 0 || string(data) == "null" {
+				return nil, nil
+			}
+		}
+		switch data[0] {
+		case '[':
+			var entries []json.RawMessage
+			if err := json.Unmarshal(data, &entries); err != nil {
+				return nil, err
+			}
+			return entries, nil
+		case '{':
+			var wrapper map[string]json.RawMessage
+			if err := json.Unmarshal(data, &wrapper); err == nil {
+				for _, key := range []string{"items", "list", "rows", "data", "results"} {
+					nested := bytes.TrimSpace(wrapper[key])
+					if len(nested) > 0 && nested[0] == '[' {
+						var entries []json.RawMessage
+						if err := json.Unmarshal(nested, &entries); err == nil {
+							return entries, nil
+						}
+					}
+				}
+			}
+			return []json.RawMessage{append(json.RawMessage(nil), data...)}, nil
+		default:
+			return nil, fmt.Errorf("expected JSON array or object")
+		}
+	}
+
+	var decodeCell func(json.RawMessage) (hotCell, error)
+	var decodeCells func(json.RawMessage) ([]hotCell, error)
+	decodeCell = func(raw json.RawMessage) (hotCell, error) {
+		var wire hotCellWire
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			return hotCell{}, err
+		}
+		cell := hotCell{Name: strings.TrimSpace(wire.Name)}
+		rows, err := decodeEntries(wire.Rows)
+		if err != nil {
+			return hotCell{}, fmt.Errorf("video_data: %w", err)
+		}
+		for _, entry := range rows {
+			var row hotRow
+			if err := json.Unmarshal(entry, &row); err != nil {
+				return hotCell{}, fmt.Errorf("video_data item: %w", err)
+			}
+			cell.Rows = append(cell.Rows, row)
+		}
+
+		topics, err := decodeEntries(wire.Topics)
+		if err != nil {
+			return hotCell{}, fmt.Errorf("video_topic: %w", err)
+		}
+		for _, entry := range topics {
+			var topicWire hotTopicWire
+			if err := json.Unmarshal(entry, &topicWire); err != nil {
+				return hotCell{}, fmt.Errorf("video_topic item: %w", err)
+			}
+			topic := hotTopic{ID: topicWire.ID, Title: topicWire.Title, URL: topicWire.URL}
+			info, err := decodeEntries(topicWire.Info)
+			if err != nil {
+				return hotCell{}, fmt.Errorf("secondary_info_list: %w", err)
+			}
+			for _, infoEntry := range info {
+				var row hotTopicInfo
+				if err := json.Unmarshal(infoEntry, &row); err != nil {
+					return hotCell{}, fmt.Errorf("secondary_info_list item: %w", err)
+				}
+				topic.Info = append(topic.Info, row)
+			}
+			cell.Topics = append(cell.Topics, topic)
+		}
+		cell.Boards, err = decodeCells(wire.Boards)
+		if err != nil {
+			return hotCell{}, fmt.Errorf("cell_data: %w", err)
+		}
+		return cell, nil
+	}
+	decodeCells = func(raw json.RawMessage) ([]hotCell, error) {
+		data := bytes.TrimSpace(raw)
+		if len(data) == 0 || string(data) == "null" {
+			return nil, nil
+		}
+		if data[0] == '"' {
+			var text string
+			if err := json.Unmarshal(data, &text); err != nil {
+				return nil, err
+			}
+			data = bytes.TrimSpace([]byte(text))
+			if len(data) == 0 || string(data) == "null" {
+				return nil, nil
+			}
+		}
+		if data[0] == '{' {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				return nil, err
+			}
+			_, hasName := fields["cell_name"]
+			_, hasRows := fields["video_data"]
+			_, hasTopics := fields["video_topic"]
+			_, hasBoards := fields["cell_data"]
+			if !hasName && !hasRows && !hasTopics && !hasBoards {
+				for _, key := range []string{"cells", "cell_list", "data", "items", "list", "results"} {
+					nested, ok := fields[key]
+					if !ok {
+						continue
+					}
+					cells, err := decodeCells(nested)
+					if err == nil && len(cells) > 0 {
+						return cells, nil
+					}
+				}
+				return nil, fmt.Errorf("object has no recognized hot-search cell or wrapper")
+			}
+		}
+		entries, err := decodeEntries(json.RawMessage(data))
+		if err != nil {
+			return nil, err
+		}
+		cells := make([]hotCell, 0, len(entries))
+		for _, entry := range entries {
+			cell, err := decodeCell(entry)
+			if err != nil {
+				return nil, err
+			}
+			cells = append(cells, cell)
+		}
+		return cells, nil
+	}
+
+	items := func(rows []hotRow) []model.HotItem {
+		var out []model.HotItem
+		for _, row := range rows {
+			if row.ID.String() == "" {
+				continue
+			}
+			out = append(out, model.HotItem{
+				Position: len(out) + 1, SeriesID: row.ID.String(), Title: row.Title,
+				CoverURL: row.Cover, CoverExpiresAt: URLLifetime(row.Cover),
+				EpisodeCount: int(row.Count), ContentType: model.ContentType(row.Type),
+				SearchScore: row.Tips, Heat: row.RecText, Tag: row.Tag.Text,
+			})
+		}
+		return out
+	}
+	out := &model.HotSearch{}
+	appendBoard := func(cell hotCell) {
+		board := model.HotBoard{Name: cell.Name, Items: items(cell.Rows)}
+		for _, topic := range cell.Topics {
+			parsed := model.HotTopic{ID: topic.ID.String(), Title: topic.Title, Query: topicQuery(topic.URL)}
+			if len(topic.Info) > 0 {
+				parsed.Heat = topic.Info[0].Content
+			}
+			board.Topics = append(board.Topics, parsed)
+		}
+		if len(board.Items) > 0 || len(board.Topics) > 0 {
+			out.Boards = append(out.Boards, board)
+		}
+	}
+
+	var firstErr error
+	for _, outer := range env.Cells {
+		cells, err := decodeCells(outer.LynxData)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("lynx_data: %w", err)
+			}
+			continue
+		}
+		for _, cell := range cells {
+			isBoard := strings.Contains(cell.Name, "榜") || len(cell.Topics) > 0
+			if len(cell.Rows) > 0 {
+				if isBoard {
+					appendBoard(cell)
+				} else {
+					out.Guesses = append(out.Guesses, items(cell.Rows)...)
+				}
+			} else if isBoard {
+				appendBoard(cell)
+			}
+			for _, nested := range cell.Boards {
+				appendBoard(nested)
+			}
+		}
+	}
+	if len(out.Boards) == 0 && len(out.Guesses) == 0 && firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}''',
+)
+
+write_once("internal/protocol/hot_search_flexible_test.go", r'''package protocol
+
+import "testing"
+
+func TestParseHotSearchAcceptsNestedObjectCollectionFields(t *testing.T) {
+	tests := []struct {
+		name      string
+		raw       string
+		wantBoard string
+		wantGuess bool
+		wantTopic bool
+	}{
+		{
+			name: "cell_data and video_data are objects",
+			raw: "{\"code\":0,\"data\":[{\"lynx_data\":{\"cell_name\":\"\",\"cell_data\":{\"cell_name\":\"短剧热搜榜\",\"video_data\":{\"series_id\":\"7100000000000811\",\"title\":\"对象字段热搜\",\"content_type\":1,\"episode_cnt\":12}}}}]}",
+			wantBoard: "短剧热搜榜",
+		},
+		{
+			name: "single guess row is an object",
+			raw: "{\"code\":0,\"data\":[{\"lynx_data\":{\"cell_name\":\"猜你想搜\",\"video_data\":{\"series_id\":\"7100000000000801\",\"title\":\"对象格式推荐\"}}}]}",
+			wantGuess: true,
+		},
+		{
+			name: "video_topic and secondary_info_list are objects",
+			raw: "{\"code\":0,\"data\":[{\"lynx_data\":{\"cell_name\":\"热点话题榜\",\"video_topic\":{\"topic_id\":\"7100000000001015\",\"title\":\"对象话题\",\"url\":\"dragon8662://search?directQueryWord=测试\",\"secondary_info_list\":{\"content\":\"123万热度\"}}}}]}",
+			wantBoard: "热点话题榜",
+			wantTopic: true,
+		},
+		{
+			name: "cell_data wrapper object contains board list",
+			raw: "{\"code\":0,\"data\":[{\"lynx_data\":{\"cell_name\":\"\",\"cell_data\":{\"items\":[{\"cell_name\":\"短剧热搜榜\",\"video_data\":[{\"series_id\":\"7100000000000812\",\"title\":\"包装字段热搜\",\"episode_cnt\":18}]}]}}}]}",
+			wantBoard: "短剧热搜榜",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hot, err := ParseHotSearch([]byte(tt.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantGuess {
+				if len(hot.Guesses) != 1 || hot.Guesses[0].SeriesID != "7100000000000801" {
+					t.Fatalf("guesses = %+v", hot.Guesses)
+				}
+			}
+			if tt.wantBoard != "" {
+				if len(hot.Boards) != 1 || hot.Boards[0].Name != tt.wantBoard {
+					t.Fatalf("boards = %+v", hot.Boards)
+				}
+				if !tt.wantTopic && (len(hot.Boards[0].Items) != 1 || hot.Boards[0].Items[0].Title == "") {
+					t.Fatalf("board items = %+v", hot.Boards[0].Items)
+				}
+			}
+			if tt.wantTopic {
+				if len(hot.Boards) != 1 || len(hot.Boards[0].Topics) != 1 {
+					t.Fatalf("topic board = %+v", hot.Boards)
+				}
+				if hot.Boards[0].Topics[0].Query != "测试" || hot.Boards[0].Topics[0].Heat != "123万热度" {
+					t.Fatalf("topic = %+v", hot.Boards[0].Topics[0])
+				}
+			}
+		})
 	}
 }
 ''')
