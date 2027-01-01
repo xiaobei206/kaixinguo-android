@@ -155,6 +155,7 @@ jobs:
       - name: Patch and test openhongguo server diagnostics
         run: |
           set -euo pipefail
+          python3 scripts/check-patch-script-arity.py scripts/patch-openhongguo.py
           python3 scripts/patch-openhongguo.py .build/openhongguo
           cd .build/openhongguo
           go test ./...
