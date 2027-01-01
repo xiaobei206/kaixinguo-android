@@ -1140,6 +1140,7 @@ replace_function(
 
 	type hotRow struct {
 		ID      flexString `json:"series_id"`
+		IDString flexString `json:"series_id_str"`
 		Title   string     `json:"title"`
 		Cover   string     `json:"cover"`
 		Count   flexInt    `json:"episode_cnt"`
@@ -1326,11 +1327,17 @@ replace_function(
 	items := func(rows []hotRow) []model.HotItem {
 		var out []model.HotItem
 		for _, row := range rows {
-			if row.ID.String() == "" {
+			// Match Core V2: prefer the lossless string ID, then fall back to
+			// the legacy series_id field used by older response variants.
+			seriesID := row.IDString.String()
+			if seriesID == "" {
+				seriesID = row.ID.String()
+			}
+			if seriesID == "" {
 				continue
 			}
 			out = append(out, model.HotItem{
-				Position: len(out) + 1, SeriesID: row.ID.String(), Title: row.Title,
+				Position: len(out) + 1, SeriesID: seriesID, Title: row.Title,
 				CoverURL: row.Cover, CoverExpiresAt: URLLifetime(row.Cover),
 				EpisodeCount: int(row.Count), ContentType: model.ContentType(row.Type),
 				SearchScore: row.Tips, Heat: row.RecText, Tag: row.Tag.Text,
@@ -1393,10 +1400,17 @@ func TestParseHotSearchAcceptsNestedObjectCollectionFields(t *testing.T) {
 	tests := []struct {
 		name      string
 		raw       string
-		wantBoard string
-		wantGuess bool
-		wantTopic bool
+		wantBoard    string
+		wantSeriesID string
+		wantGuess    bool
+		wantTopic    bool
 	}{
+		{
+			name: "mixed lynx components preserve lossless series ID",
+			raw: "{\"code\":\"0\",\"data\":[{\"lynx_data\":\"{\\\"card_type\\\":\\\"search_banner\\\",\\\"enable\\\":true}\"},{\"lynx_data\":\"[{\\\"cell_name\\\":\\\"boards\\\",\\\"cell_data\\\":[{\\\"cell_name\\\":\\\"短剧热搜榜\\\",\\\"video_data\\\":[{\\\"series_id\\\":123,\\\"series_id_str\\\":\\\"7654321098765432109\\\",\\\"title\\\":\\\"字符串 ID 热搜\\\"}]}]}]\"}]}",
+			wantBoard:    "短剧热搜榜",
+			wantSeriesID: "7654321098765432109",
+		},
 		{
 			name: "cell_data and video_data are objects",
 			raw: "{\"code\":0,\"data\":[{\"lynx_data\":{\"cell_name\":\"\",\"cell_data\":{\"cell_name\":\"短剧热搜榜\",\"video_data\":{\"series_id\":\"7100000000000811\",\"title\":\"对象字段热搜\",\"content_type\":1,\"episode_cnt\":12}}}}]}",
@@ -1424,6 +1438,12 @@ func TestParseHotSearchAcceptsNestedObjectCollectionFields(t *testing.T) {
 			hot, err := ParseHotSearch([]byte(tt.raw))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.wantSeriesID != "" {
+				if len(hot.Boards) != 1 || len(hot.Boards[0].Items) != 1 ||
+					hot.Boards[0].Items[0].SeriesID != tt.wantSeriesID {
+					t.Fatalf("lossless series ID = %+v, want %q", hot.Boards, tt.wantSeriesID)
+				}
 			}
 			if tt.wantGuess {
 				if len(hot.Guesses) != 1 || hot.Guesses[0].SeriesID != "7100000000000801" {
